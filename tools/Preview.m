@@ -12,6 +12,10 @@ int main(void) {
         int tokens[] = {8,  16, 26, 11, 0, 0,  0,  0,  0,  0,  9,  28,
                         42, 11, 6,  0,  0, 14, 21, 32, 46, 30, 17, 23};
         int change[] = {0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 1, 2, 3, 1, 1, 1};
+        for (int i = 0; i < 48; i++) {
+            Hour r = {.hour = end - 71 + i, .total = 25000000, .first = 0, .last = 1};
+            [data appendBytes:&r length:sizeof r];
+        }
         int used = 24;
         for (int i = 0; i < 24; i++) {
             if (!tokens[i])
@@ -33,19 +37,62 @@ int main(void) {
             [data appendBytes:&r length:sizeof r];
         }
         c.view.now += 1251;
+        c.reports = @{@"" : data};
         c.view.data = data;
+        c.exportButton.enabled = YES;
+        c.back.enabled = YES;
         c.latest.enabled = c.next.enabled = NO;
         [c.view update];
-        NSRect frame = NSMakeRect(0, 0, Width, TableY + 7 * RowHeight + 6);
+        NSRect frame = NSMakeRect(0, 0, Width, ToolbarHeight + TableY + 7 * RowHeight + 6);
         NSWindow *w = [[NSWindow alloc] initWithContentRect:frame
                                                   styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
         w.contentView = c.view;
         [c.view setFrameSize:frame.size];
-        NSBitmapImageRep *image = [c.view bitmapImageRepForCachingDisplayInRect:frame];
-        [c.view cacheDisplayInRect:frame toBitmapImageRep:image];
-        return ![[image representationUsingType:NSBitmapImageFileTypePNG
-                                     properties:@{}] writeToFile:@"docs/dashboard.png" atomically:YES];
+        for (int i = 0; i < 4; i++) {
+            if (i == 1) {
+                c.view.mode = UsageMode;
+                c.tabs[0].primary = YES;
+                c.tabs[1].primary = NO;
+            } else if (i == 2) {
+                c.view.claude = YES;
+                c.picker.title = @"Claude Code   /   All models";
+            } else if (i == 3) {
+                c.tabs[0].primary = NO;
+                c.tabs[2].primary = YES;
+                c.view.mode = ModelsMode;
+                c.picker.hidden = YES;
+                c.back.enabled = NO;
+                NSMutableArray *models = [NSMutableArray array];
+                for (int j = 0; j < 10; j++) {
+                    int n = 1000000000 / (j + 1);
+                    [models addObject:@{
+                        @"provider" : @[ @"codex", @"claude", @"antigravity" ][j % 3],
+                        @"model" : [NSString stringWithFormat:@"example-model-%d", j + 1],
+                        @"total" : @(n),
+                        @"cached" : @(n * 0.94),
+                        @"output" : @(n / 100)
+                    }];
+                }
+                c.view.snapshot = @{
+                    @"models" : models,
+                    @"since" : @"2025-12-12",
+                    @"until" : @"2026-01-10",
+                    @"zone" : @"Asia/Seoul",
+                    @"readAt" : @"2026-01-10T03:20:00Z"
+                };
+            }
+            [c.view update];
+            [c.view setFrameSize:frame.size];
+            NSBitmapImageRep *image = [c.view bitmapImageRepForCachingDisplayInRect:frame];
+            [c.view cacheDisplayInRect:frame toBitmapImageRep:image];
+            NSString *path =
+                @[ @"docs/dashboard.png", @"build/usage.png", @"build/claude.png", @"docs/models.png" ][i];
+            if (![[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path
+                                                                                           atomically:YES])
+                return 1;
+        }
+        return 0;
     }
 }

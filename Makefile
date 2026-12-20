@@ -1,6 +1,6 @@
 CC = xcrun clang
 FLAGS = -Os -fobjc-arc -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=12.0
-CORE = src/Usage.m src/Watch.m
+CORE = src/Usage.m src/Watch.m src/T3.m
 GUI = src/App.m src/Dashboard.m
 HEADERS = src/Dashboard.h src/Style.h src/Usage.h
 APP = Token usage shitting detector.app

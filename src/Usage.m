@@ -9,13 +9,15 @@ typedef struct {
     Count ms, cumulative, total, cached, input, output, reset;
     double percent;
     int t3;
+    char model[80];
 } Event;
 typedef struct {
     Count inode, offset, mtime, size, previous, t3, birth;
+    char model[80];
 } Header;
 static int errors, files;
 static Count bytes;
-static char buffer[524288], line[32768];
+static char buffer[524288], line[1024 * 1024];
 static id obj(id x) {
     return [x isKindOfClass:NSDictionary.class] ? x : nil;
 }
@@ -38,11 +40,50 @@ static Count timestamp(NSString *str) {
     }
     return (*end == 'Z' || !strcmp(end, "+00:00")) ? timegm(&t) * 1000LL + ms : 0;
 }
-static void parse(Header *h, NSMutableData *data, size_t len) {
+static void modelName(char *out, id model) {
+    NSString *name = [model isKindOfClass:NSString.class] ? model : nil;
+    memset(out, 0, 80);
+    if (!name.length || ![name getCString:out maxLength:80 encoding:NSUTF8StringEncoding])
+        strlcpy(out, "Unknown", 80);
+}
+
+// Claude repeats a message across assistant blocks and sometimes across copied
+// sessions. Store only a stable numeric key, never the message or request IDs.
+static Count messageKey(NSString *message, NSString *request) {
+    uint64_t key = 14695981039346656037ULL;
+    for (NSString *field in @[ message, request ]) {
+        const unsigned char *p = (const unsigned char *)field.UTF8String;
+        do {
+            key = (key ^ *p) * 1099511628211ULL;
+        } while (*p++);
+    }
+    return (Count)key;
+}
+static void parseClaude(NSDictionary *j, NSMutableData *data) {
+    if (![j[@"type"] isEqual:@"assistant"])
+        return;
+    NSDictionary *message = obj(j[@"message"]), *u = obj(message[@"usage"]);
+    if (!u || [message[@"model"] isEqual:@"<synthetic>"])
+        return;
+    Event e = {
+        .ms = timestamp(j[@"timestamp"]), .percent = -1, .t3 = [j[@"entrypoint"] isEqual:@"t3-code"]};
+    modelName(e.model, message[@"model"]);
+    if ([message[@"id"] isKindOfClass:NSString.class]) {
+        NSString *request = [j[@"requestId"] isKindOfClass:NSString.class] ? j[@"requestId"] : @"";
+        e.cumulative = messageKey(message[@"id"], request);
+    }
+    e.input = value(u[@"input_tokens"]) + value(u[@"cache_creation_input_tokens"]);
+    e.cached = value(u[@"cache_read_input_tokens"]);
+    e.output = value(u[@"output_tokens"]);
+    e.total = e.input + e.cached + e.output;
+    if (e.ms && e.total > 0)
+        [data appendBytes:&e length:sizeof e];
+}
+static void parse(Header *h, NSMutableData *data, size_t len, BOOL claude) {
     if (!len)
         return;
     line[len] = 0;
-    if (!h->offset && strstr(line, "\"session_meta\"")) {
+    if (!claude && !h->offset && strstr(line, "\"session_meta\"")) {
         // The metadata line can include large instructions. Only inspect the prefix.
         char *q = strstr(line, "\"originator\"");
         if (q && (q = strchr(q, ':'))) {
@@ -52,7 +93,9 @@ static void parse(Header *h, NSMutableData *data, size_t len) {
         }
         return;
     }
-    if (len == sizeof(line) - 1 || !strstr(line, "\"token_count\""))
+    if (len == (claude ? sizeof(line) : 32768) - 1 ||
+        (claude ? !strstr(line, "\"usage\"")
+                : (!strstr(line, "\"turn_context\"") && !strstr(line, "\"token_count\""))))
         return;
     @autoreleasepool {
         NSDictionary *j = obj([NSJSONSerialization JSONObjectWithData:[NSData dataWithBytesNoCopy:line
@@ -60,13 +103,25 @@ static void parse(Header *h, NSMutableData *data, size_t len) {
                                                                                      freeWhenDone:NO]
                                                               options:0
                                                                 error:nil]);
+        if (claude) {
+            parseClaude(j, data);
+            return;
+        }
         NSDictionary *p = obj(j[@"payload"]);
+        if ([j[@"type"] isEqual:@"turn_context"]) {
+            modelName(h->model, p[@"model"]);
+            return;
+        }
         if (![p[@"type"] isEqual:@"token_count"] || ![j[@"type"] isEqual:@"event_msg"])
             return;
         Event e = {.ms = timestamp(j[@"timestamp"]), .percent = -1, .t3 = (int)h->t3};
         if (!e.ms)
             return;
         NSDictionary *info = obj(p[@"info"]), *u = obj(info[@"last_token_usage"]);
+        if ([p[@"model"] isKindOfClass:NSString.class])
+            modelName(e.model, p[@"model"]);
+        else
+            strlcpy(e.model, h->model[0] ? h->model : "Unknown", sizeof e.model);
         e.cumulative = value(obj(info[@"total_token_usage"])[@"total_tokens"]);
         if (!e.cumulative || e.cumulative != h->previous) {
             e.total = value(u[@"total_tokens"]);
@@ -96,7 +151,7 @@ static void parse(Header *h, NSMutableData *data, size_t len) {
     }
 }
 // One cache per file. A move into archived_sessions preserves the inode.
-static void scanFile(FTSENT *file, NSString *dir, NSMutableData *all) {
+static void scanFile(FTSENT *file, NSString *dir, NSMutableData *all, BOOL claude) {
     struct stat *st = file->fts_statp;
     Count mtime = st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec;
     NSString *path = [dir stringByAppendingFormat:@"/%llu.bin", (unsigned long long)st->st_ino];
@@ -128,12 +183,12 @@ static void scanFile(FTSENT *file, NSString *dir, NSMutableData *all) {
             char *s = buffer, *end = buffer + n;
             while (s < end) {
                 char *nl = memchr(s, '\n', end - s);
-                size_t take = MIN((size_t)((nl ? nl : end) - s), sizeof(line) - 1 - used);
+                size_t take = MIN((size_t)((nl ? nl : end) - s), (claude ? sizeof line : 32768) - 1 - used);
                 memcpy(line + used, s, take);
                 used += take;
                 if (!nl)
                     break;
-                parse(&h, d, used);
+                parse(&h, d, used, claude);
                 // Advance the cache cursor only after a complete JSONL record.
                 h.offset = pos + (nl - buffer) + 1;
                 used = 0;
@@ -159,11 +214,17 @@ static int compare(const void *a, const void *b) {
         return x->ms < y->ms ? -1 : 1;
     if (x->cumulative != y->cumulative)
         return x->cumulative < y->cumulative ? -1 : 1;
+    int model = strncmp(x->model, y->model, sizeof x->model);
+    if (model)
+        return model;
     return x->total > y->total ? -1 : x->total < y->total;
 }
-static int visitLogs(NSString *root, void (^visit)(FTSENT *)) {
+static int visitLogs(BOOL claude, void (^visit)(FTSENT *)) {
     int failures = 0;
-    for (NSString *name in @[ @"sessions", @"archived_sessions" ]) {
+    NSString *root = claude ? claudeHome() : codexHome();
+    NSArray *pathsToRead = claude ? @[ @"projects" ] : @[ @"sessions", @"archived_sessions" ];
+    time_t cutoff = time(NULL) - 7 * 86400;
+    for (NSString *name in pathsToRead) {
         NSString *folder = [root stringByAppendingPathComponent:name];
         char *paths[] = {(char *)folder.fileSystemRepresentation, NULL};
         FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
@@ -176,8 +237,8 @@ static int visitLogs(NSString *root, void (^visit)(FTSENT *)) {
             if ((f->fts_info == FTS_NS && f->fts_errno != ENOENT) || f->fts_info == FTS_DNR ||
                 (f->fts_info == FTS_ERR && f->fts_errno != ENOENT))
                 failures++;
-            if (f->fts_info == FTS_F && f->fts_namelen > 6 &&
-                !strcmp(f->fts_name + f->fts_namelen - 6, ".jsonl"))
+            if (f->fts_info == FTS_F && (!claude || f->fts_statp->st_mtime >= cutoff) &&
+                f->fts_namelen > 6 && !strcmp(f->fts_name + f->fts_namelen - 6, ".jsonl"))
                 @autoreleasepool {
                     visit(f);
                 }
@@ -189,17 +250,29 @@ static int visitLogs(NSString *root, void (^visit)(FTSENT *)) {
 
 // Record only filesystem metadata. Writers can keep a log open without producing
 // a new FSEvents notification for every append.
-NSData *logSnapshot(void) {
+NSData *logSnapshot(BOOL claude) {
     NSMutableData *snapshot = [NSMutableData data];
-    visitLogs(codexHome(), ^(FTSENT *entry) {
+    visitLogs(claude, ^(FTSENT *entry) {
         const struct stat *st = entry->fts_statp;
         uint64_t fields[] = {st->st_ino, st->st_size, st->st_mtimespec.tv_sec, st->st_mtimespec.tv_nsec};
         [snapshot appendBytes:fields length:sizeof fields];
     });
+    struct stat st;
+    if (stat(t3Path().fileSystemRepresentation, &st) == 0)
+        [snapshot appendBytes:&st.st_mtimespec length:sizeof st.st_mtimespec];
     return snapshot;
 }
 
-NSData *scan(NSString *root, NSString *dir, ScanStats *stats) {
+static void addTokens(Hour *r, const Event *e) {
+    r->total += e->total;
+    r->input += e->input;
+    r->cached += e->cached;
+    r->output += e->output;
+    if (e->t3)
+        r->t3 += e->total;
+}
+Reports *scan(BOOL claude, ScanStats *stats) {
+    NSString *dir = [cachePath() stringByAppendingPathComponent:claude ? @"claude" : @"codex"];
     errors = files = 0;
     bytes = 0;
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
@@ -207,8 +280,8 @@ NSData *scan(NSString *root, NSString *dir, ScanStats *stats) {
                                                attributes:nil
                                                     error:nil];
     NSMutableData *all = [NSMutableData data];
-    int failures = visitLogs(root, ^(FTSENT *file) {
-        scanFile(file, dir, all);
+    int failures = visitLogs(claude, ^(FTSENT *file) {
+        scanFile(file, dir, all, claude);
     });
     errors += failures;
     Event *events = all.mutableBytes;
@@ -217,11 +290,24 @@ NSData *scan(NSString *root, NSString *dir, ScanStats *stats) {
         qsort(events, count, sizeof(Event), compare);
     NSMutableData *rows = [NSMutableData data];
     // Quota is account-wide. Merge concurrent sessions before calculating changes.
+    NSMutableDictionary<NSString *, NSMutableData *> *models = [NSMutableDictionary dictionary];
+    NSMutableSet *seen = claude ? [NSMutableSet set] : nil;
+    Count cutoff = time(NULL) / 3600 - 167;
     Event prev = {0};
     Hour *r = NULL;
     for (size_t i = 0; i < count; i++) {
         Event e = events[i];
-        if (i && e.ms == events[i - 1].ms && e.cumulative && e.cumulative == events[i - 1].cumulative)
+        if (claude) {
+            if (e.ms / 3600000 < cutoff)
+                continue;
+            if (e.cumulative) {
+                if ([seen containsObject:@(e.cumulative)])
+                    continue;
+                [seen addObject:@(e.cumulative)];
+            }
+        } else if (i && e.ms == events[i - 1].ms && e.cumulative &&
+                   e.cumulative == events[i - 1].cumulative &&
+                   !strncmp(e.model, events[i - 1].model, sizeof e.model))
             continue;
         Count hour = e.ms / 3600000;
         if (!r || hour != r->hour) {
@@ -229,12 +315,24 @@ NSData *scan(NSString *root, NSString *dir, ScanStats *stats) {
             [rows appendBytes:&next length:sizeof next];
             r = (Hour *)((char *)rows.mutableBytes + rows.length - sizeof next);
         }
-        r->total += e.total;
-        r->input += e.input;
-        r->cached += e.cached;
-        r->output += e.output;
-        if (e.t3)
-            r->t3 += e.total;
+        addTokens(r, &e);
+        if (e.total > 0)
+            @autoreleasepool {
+                NSString *model = [[NSString alloc] initWithBytes:e.model
+                                                           length:strnlen(e.model, sizeof e.model)
+                                                         encoding:NSUTF8StringEncoding]
+                                      ?: @"Unknown";
+                NSMutableData *d = models[model];
+                if (!d)
+                    models[model] = d = [NSMutableData data];
+                Hour *last = d.length ? ((Hour *)d.mutableBytes) + d.length / sizeof(Hour) - 1 : NULL;
+                if (!last || last->hour != hour) {
+                    Hour next = {.hour = hour, .first = -1, .last = -1};
+                    [d appendBytes:&next length:sizeof next];
+                    last = ((Hour *)d.mutableBytes) + d.length / sizeof(Hour) - 1;
+                }
+                addTokens(last, &e);
+            }
         if (e.percent < 0)
             continue;
         BOOL gap = !prev.ms || e.ms - prev.ms > 1800000;
@@ -255,10 +353,58 @@ NSData *scan(NSString *root, NSString *dir, ScanStats *stats) {
         prev = e;
     }
     *stats = (ScanStats){files, errors, bytes};
-    return rows;
+    // The quota belongs to the account. Never assign a shared hour to one model.
+    const Hour *aggregate = rows.bytes;
+    if (!claude)
+        for (NSMutableData *d in models.allValues) {
+            Hour *part = d.mutableBytes;
+            NSUInteger j = 0;
+            for (NSUInteger i = 0; i < d.length / sizeof(Hour); i++) {
+                while (aggregate[j].hour < part[i].hour)
+                    j++;
+                if (aggregate[j].total == part[i].total)
+                    part[i] = aggregate[j];
+                else
+                    part[i].flags = Mixed;
+            }
+        }
+    models[@""] = rows;
+    return [models copy];
 }
 BOOL valid(Hour r) {
-    return r.first >= 0 && r.last >= r.first && !(r.flags & (Gap | Reset));
+    return r.first >= 0 && r.last >= r.first && !(r.flags & (Gap | Reset | Mixed));
+}
+double perPoint(Hour r) {
+    return valid(r) && r.total > 0 && r.last > r.first ? r.total / (r.last - r.first) : NAN;
+}
+Pool poolHours(NSData *data, Count start, Count end) {
+    Pool pool = {0};
+    const Hour *rows = data.bytes;
+    for (NSUInteger i = 0; i < data.length / sizeof(Hour); i++) {
+        Hour r = rows[i];
+        if (r.hour < start || r.hour >= end || !valid(r) || r.total <= 0)
+            continue;
+        pool.tokens += r.total;
+        pool.points += r.last - r.first;
+        pool.hours++;
+    }
+    return pool;
+}
+double pooledRate(Pool pool) {
+    return pool.points > 0 ? pool.tokens / pool.points : NAN;
+}
+double rollingRate(const Hour *rows, NSUInteger i) {
+    if (i < 2)
+        return NAN;
+    double points = 0, tokens = 0;
+    for (NSUInteger j = i - 2; j <= i; j++) {
+        Hour r = rows[j];
+        if (r.hour != rows[i].hour - (Count)(i - j) || !valid(r) || r.total <= 0)
+            return NAN;
+        points += r.last - r.first;
+        tokens += r.total;
+    }
+    return points > 0 ? tokens / points : NAN;
 }
 NSString *stamp(Count seconds, NSString *format) {
     static NSDateFormatter *df;
@@ -272,7 +418,7 @@ NSString *stamp(Count seconds, NSString *format) {
 }
 NSString *csv(NSData *data) {
     NSMutableString *s = [@"KST,total,cached,uncached_input,output,T3,weekly_start,weekly_end,change_pp,pp_"
-                          @"per_million,flags\n" mutableCopy];
+                          @"per_million,flags,tokens_per_pp,tokens_per_pp_3h\n" mutableCopy];
     const Hour *a = data.bytes;
     for (NSUInteger i = 0; i < data.length / sizeof(Hour); i++) {
         Hour r = a[i];
@@ -288,11 +434,22 @@ NSString *csv(NSData *data) {
         [s appendString:@","];
         if (valid(r) && r.total)
             [s appendFormat:@"%.5f", (r.last - r.first) * 1e6 / r.total];
-        [s appendFormat:@",%@%@%@%@\n", r.flags & Partial ? @"partial " : @"",
+        [s appendFormat:@",%@%@%@%@%@,", r.flags & Partial ? @"partial " : @"",
                         r.flags & Gap ? @"gap " : @"", r.flags & Reset ? @"reset " : @"",
-                        r.flags & Reversal ? @"reversal" : @""];
+                        r.flags & Reversal ? @"reversal" : @"", r.flags & Mixed ? @"mixed" : @""];
+        double rate = perPoint(r), rolling = rollingRate(a, i);
+        if (isfinite(rate))
+            [s appendFormat:@"%lld", llround(rate)];
+        [s appendString:@","];
+        if (isfinite(rolling))
+            [s appendFormat:@"%lld", llround(rolling)];
+        [s appendString:@"\n"];
     }
     return s;
+}
+NSString *claudeHome(void) {
+    return NSProcessInfo.processInfo.environment[@"CLAUDE_CONFIG_DIR"]
+               ?: [NSHomeDirectory() stringByAppendingString:@"/.claude"];
 }
 NSString *codexHome(void) {
     return NSProcessInfo.processInfo.environment[@"CODEX_HOME"]
@@ -301,5 +458,5 @@ NSString *codexHome(void) {
 NSString *cachePath(void) {
     return NSProcessInfo.processInfo.environment[@"TUSD_CACHE"]
                ?: [NSHomeDirectory() stringByAppendingString:
-                                         @"/Library/Caches/io.github.token-usage-shitting-detector/v1"];
+                                         @"/Library/Caches/io.github.token-usage-shitting-detector/v2"];
 }

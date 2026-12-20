@@ -6,6 +6,10 @@
 @property Dashboard *view;
 @property Control *next, *back, *latest, *exportButton;
 @property BOOL busy, pending;
+@property Control *picker;
+@property NSArray<Control *> *tabs;
+@property Reports *reports;
+@property NSString *model;
 @end
 @implementation Controller
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)application {
@@ -20,11 +24,90 @@
 }
 - (void)layout {
     _view.now = time(NULL);
+    _view.data = _reports ? (_reports[_model] ?: [NSData data]) : nil;
+    BOOL snapshot = _view.mode == ModelsMode;
+    _picker.hidden = snapshot;
+    _picker.title = [NSString stringWithFormat:@"%@   /   %@", _view.claude ? @"Claude Code" : @"Codex",
+                                               _model.length ? _model : @"All models"];
+    _picker.accessibilityLabel = _picker.title;
+    _picker.needsDisplay = YES;
+    for (Control *button in _tabs) {
+        button.primary = button.tag == _view.mode;
+        button.enabled = YES;
+        if (button.tag == RateMode)
+            button.toolTip = _view.claude ? @"Switch to Codex for observed weekly quota changes"
+                                          : @"Tokens per percentage point of weekly Codex quota";
+        button.needsDisplay = YES;
+    }
     [_view update];
     const Hour *a = _view.data.bytes;
-    _next.enabled = _latest.enabled = _view.offset > 0;
-    _back.enabled = _view.data.length && a[0].hour < _view.now / 3600 + 1 - 24 * (_view.offset + 1);
-    _exportButton.enabled = _view.data.length > 0;
+    _next.enabled = _latest.enabled = !snapshot && _view.offset > 0;
+    _back.enabled =
+        !snapshot && _view.data.length && a[0].hour < _view.now / 3600 + 1 - 24 * (_view.offset + 1);
+    _exportButton.enabled = snapshot ? [_view.snapshot[@"daily"] count] > 0 : _view.data.length > 0;
+    _exportButton.toolTip =
+        snapshot ? @"Export daily T3 model totals" : @"Export all hours for the selected source and model";
+}
+- (void)showTab:(NSButton *)button {
+    if (button.tag == RateMode && _view.claude)
+        [self selectSource:NO model:@""];
+    _view.mode = button.tag;
+    [self layout];
+    [_view scrollPoint:NSZeroPoint];
+}
+- (void)selectSource:(BOOL)claude model:(NSString *)model {
+    BOOL changed = _view.claude != claude;
+    _model = model;
+    if (changed) {
+        _view.claude = claude;
+        _view.offset = 0;
+        _reports = nil;
+        if (claude)
+            _view.mode = UsageMode;
+        setWatchSource(claude);
+        [self refresh];
+    }
+    [self layout];
+}
+- (void)choose:(NSMenuItem *)item {
+    [self selectSource:item.tag model:item.representedObject];
+}
+- (void)showPicker:(NSButton *)sender {
+    NSMenu *menu = [NSMenu new];
+    for (int provider = 0; provider < 2; provider++) {
+        if (provider)
+            [menu addItem:NSMenuItem.separatorItem];
+        NSString *name = provider ? @"Claude Code" : @"Codex";
+        if (@available(macOS 14.0, *)) {
+            [menu addItem:[NSMenuItem sectionHeaderWithTitle:name]];
+        } else {
+            [menu addItemWithTitle:name action:nil keyEquivalent:@""].enabled = NO;
+        }
+        NSMutableSet *choices = [NSMutableSet setWithObject:@""];
+        if (provider == _view.claude && _reports.count) {
+            [choices addObjectsFromArray:_reports.allKeys];
+            [choices addObject:_model];
+        } else {
+            for (NSDictionary *row in _view.snapshot[@"models"]) {
+                if ([row[@"provider"] isEqual:provider ? @"claude" : @"codex"])
+                    [choices addObject:row[@"model"]];
+            }
+        }
+        NSArray *keys = [choices.allObjects sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *model in keys) {
+            NSMenuItem *item = [menu addItemWithTitle:model.length ? model : @"All models"
+                                               action:@selector(choose:)
+                                        keyEquivalent:@""];
+            item.target = self;
+            item.tag = provider;
+            item.representedObject = model;
+            item.state = provider == _view.claude && [model isEqual:_model] ? NSControlStateValueOn
+                                                                            : NSControlStateValueOff;
+        }
+    }
+    [menu popUpMenuPositioningItem:nil
+                        atLocation:NSMakePoint(0, NSHeight(sender.bounds) + 3)
+                            inView:sender];
 }
 - (void)refresh {
     if (_busy) {
@@ -32,14 +115,20 @@
         return;
     }
     _busy = YES;
+    BOOL claude = _view.claude;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
             ScanStats stats;
-            NSData *rows = scan(codexHome(), cachePath(), &stats);
+            Reports *reports = scan(claude, &stats);
+            NSDictionary *snapshot = t3Summary();
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.busy = NO;
-                if (![rows isEqualToData:self.view.data] || self.view.failed != (stats.errors != 0)) {
-                    self.view.data = rows;
+                if (claude == self.view.claude &&
+                    (![reports isEqual:self.reports] || ![snapshot isEqual:self.view.snapshot] ||
+                     self.view.failed != (stats.errors != 0))) {
+                    self.reports = reports;
+
+                    self.view.snapshot = snapshot;
                     self.view.failed = stats.errors != 0;
                     [self layout];
                 }
@@ -57,16 +146,18 @@
 }
 - (void)save:(id)sender {
     NSSavePanel *p = [NSSavePanel savePanel];
-    p.nameFieldStringValue = @"token-usage.csv";
+    BOOL models = _view.mode == ModelsMode;
+    NSString *contents = models ? t3CSV(_view.snapshot) : csv(_view.data);
+    p.nameFieldStringValue = models ? @"t3-models.csv" : @"token-usage.csv";
     [p beginSheetModalForWindow:_window
               completionHandler:^(NSModalResponse result) {
                   if (result != NSModalResponseOK)
                       return;
                   NSError *error = nil;
-                  if (![csv(self.view.data) writeToURL:p.URL
-                                            atomically:YES
-                                              encoding:NSUTF8StringEncoding
-                                                 error:&error])
+                  if (![contents writeToURL:p.URL
+                                 atomically:YES
+                                   encoding:NSUTF8StringEncoding
+                                      error:&error])
                       [NSApp presentError:error];
               }];
 }
@@ -128,6 +219,38 @@
                           action:@selector(save:)
                              tag:0];
     _exportButton.primary = YES;
+    _model = @"";
+    _view.mode = RateMode;
+    NSMutableArray *tabs = [NSMutableArray array];
+    NSArray *titles = @[ @"Usage", @"Tokens / 1 pp", @"T3 models" ];
+    NSArray *tips = @[
+        @"Hourly token counts", @"Tokens per percentage point of weekly Codex quota",
+        @"Provider and model totals from the latest T3 Code snapshot"
+    ];
+    int x = 27;
+    for (int i = 0; i < 3; i++) {
+        int width = (int[]){75, 117, 105}[i];
+        Control *tab = [self button:titles[i]
+                             symbol:nil
+                                tip:tips[i]
+                                  x:x
+                              width:width
+                             action:@selector(showTab:)
+                                tag:i];
+        tab.frame = NSMakeRect(x, 78, width, 34);
+        x += width + 6;
+        [tabs addObject:tab];
+    }
+    _tabs = tabs;
+    _picker = [self button:@""
+                    symbol:@"chevron.down"
+                       tip:@"Select a provider or recorded model"
+                         x:564
+                     width:354
+                    action:@selector(showPicker:)
+                       tag:0];
+    _picker.frame = NSMakeRect(564, 78, 354, 34);
+    [self layout];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self setup];
@@ -139,7 +262,7 @@
                                       backing:NSBackingStoreBuffered
                                         defer:NO];
     _window.contentMinSize = NSMakeSize(Width, 420);
-    _window.contentMaxSize = NSMakeSize(Width, TableY + 24 * RowHeight + 82);
+    _window.contentMaxSize = NSMakeSize(Width, ToolbarHeight + TableY + 24 * RowHeight + 82);
     _window.titleVisibility = NSWindowTitleHidden;
     _window.titlebarAppearsTransparent = YES;
     _window.backgroundColor = rgb(0x10151d);

@@ -47,7 +47,8 @@ class ScanTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.env = dict(os.environ, CODEX_HOME=tmp.name, TUSD_CACHE=str(self.root / "cache"))
+        self.env = dict(os.environ, CODEX_HOME=tmp.name, CLAUDE_CONFIG_DIR=tmp.name,
+                        TUSD_T3_SUMMARY=str(self.root / "summary.json"), TUSD_CACHE=str(self.root / "cache"))
         self.log = self.root / "sessions" / "test.jsonl"
         self.log.parent.mkdir()
         self.archive = self.root / "archived_sessions"
@@ -144,6 +145,84 @@ class ScanTest(unittest.TestCase):
         row, = self.scan()
         self.assertEqual(row["total"], "100")
         self.assertEqual(row["change_pp"], "1")
+
+    def rows(self, *args):
+        text = subprocess.check_output([CLI, *args], env=self.env, text=True, stderr=subprocess.PIPE)
+        return list(csv.DictReader(io.StringIO(text)))
+
+    def test_model_switch_mixed_hours_and_cached_context(self):
+        self.append({"type": "turn_context", "payload": {"model": "model-A"}},
+                    sample("01:01", 11, 100), sample("01:15", 12, 200))
+        self.assertEqual(self.rows("--model", "model-A")[0]["tokens_per_pp"], "200")
+        self.append(sample("01:17", 12, 300),
+                    {"type": "turn_context", "payload": {"model": "model-B"}},
+                    sample("01:45", 13, 400), sample("02:03", 14, 500))
+        a, = self.rows("--model", "model-A")
+        self.assertEqual(a["total"], "300")
+        self.assertIn("mixed", a["flags"])
+        self.assertEqual(a["tokens_per_pp"], "")
+        self.assertEqual(a["weekly_end"], "")
+        b, c = self.rows("--model", "model-B")
+        self.assertEqual(b["total"], "100")
+        self.assertEqual(c["tokens_per_pp"], "100")
+        self.assertEqual(self.scan()[0]["tokens_per_pp"], "200")
+        self.assertEqual(subprocess.check_output([CLI, "--models"], env=self.env, text=True).splitlines(),
+                         ["model-A", "model-B"])
+
+    def test_flat_hour_and_three_hour_pool(self):
+        self.append(sample("01:25", 3, 100), sample("01:50", 4, 200),
+                    sample("02:05", 4, 300), sample("02:34", 4, 400),
+                    sample("03:02", 6, 500), sample("05:01", 6, 600))
+        a, b, c, d = self.scan()
+        self.assertEqual(a["tokens_per_pp"], "200")
+        self.assertEqual(b["tokens_per_pp"], "")
+        self.assertEqual(c["tokens_per_pp"], "50")
+        self.assertEqual(c["tokens_per_pp_3h"], "167")
+        self.assertEqual(d["tokens_per_pp_3h"], "")
+
+    def test_no_ratio_for_reset_or_gap(self):
+        self.append(sample("01:50", 68, 100), sample("02:10", 69, 200),
+                    sample("03:00", 70, 300), sample("04:00", 0, 400, reset=1800604800))
+        _, _, gap, reset = self.scan()
+        for row in (gap, reset):
+            self.assertEqual(row["tokens_per_pp"], "")
+            self.assertEqual(row["tokens_per_pp_3h"], "")
+
+    def test_claude_dedup_and_cache_writes(self):
+        from datetime import datetime, timezone
+        path = self.root / "projects" / "claude.jsonl"
+        path.parent.mkdir()
+        event = {
+            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "type": "assistant", "entrypoint": "t3-code", "requestId": "r1",
+            "message": {"id": "m1", "model": "example-sonnet",
+                        "usage": {"input_tokens": 3, "cache_read_input_tokens": 100,
+                                  "cache_creation_input_tokens": 5, "output_tokens": 12}},
+        }
+        self.append(event, event, path=path)
+        self.append(sample("00:00", 5, 100))
+        row, = self.rows("--claude", "--model", "example-sonnet")
+        self.assertEqual(row["total"], "120")
+        self.assertEqual(row["T3"], "120")
+        self.assertEqual(row["uncached_input"], "8")
+        self.assertEqual(row["tokens_per_pp"], "")
+        self.assertEqual(self.scan()[0]["total"], "100")
+
+    def test_t3_snapshot_is_separate(self):
+        path = self.root / "summary.json"
+        self.env["TUSD_T3_SUMMARY"] = str(path)
+        summary = {"readAt": "2026-01-02T00:00:00Z", "buckets": [
+            {"day": "2026-01-01", "provider": "antigravity", "model": "example-gemini",
+             "sourcePath": "/private/example", "totals": {"uncachedInputTokens": 5,
+             "cachedInputTokens": 20, "cacheCreationTokens": 3, "outputTokens": 30,
+             "reasoningTokens": 12}}]}
+        old = {"readAt": "2026-01-01T00:00:00Z", "buckets": []}
+        path.write_text(json.dumps({"entries": [{"summary": summary}, {"summary": old}]}))
+        row, = self.rows("--t3")
+        self.assertEqual(row["total"], "58")
+        self.assertEqual(row["model"], "example-gemini")
+        self.assertNotIn("sourcePath", row)
+        self.assertEqual(self.scan(), [])
 
     def test_live_update(self):
         self.append(sample("01:01", 21, 100))
