@@ -1,13 +1,5 @@
 #import "Dashboard.h"
 
-#define Ink rgb(0x182234)
-#define Muted rgb(0x647186)
-#define Accent rgb(0x315ad7)
-#define Amber rgb(0xb95830)
-#define Border rgb(0xe3e7ee)
-#define Panel rgb(0xf4f6fa)
-#define Base rgb(0xffffff)
-
 static NSString *fmt(NSString *format, ...) {
     va_list args;
     va_start(args, format);
@@ -67,60 +59,290 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
     [c setFill];
     [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - r, y - r, 2 * r, 2 * r)] fill];
 }
-@implementation Control
+static void symbol(NSImage *image, NSPoint center, CGFloat size, NSColor *color) {
+    if (!image)
+        return;
+    NSImage *icon = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration
+                                                            configurationWithPointSize:size
+                                                                                weight:NSFontWeightMedium]];
+    NSRect r = NSMakeRect(round(center.x - icon.size.width / 2), round(center.y - icon.size.height / 2),
+                          icon.size.width, icon.size.height);
+    [NSGraphicsContext saveGraphicsState];
+    CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    CGContextBeginTransparencyLayerWithRect(ctx, NSInsetRect(r, -1, -1), NULL);
+    [icon drawInRect:r
+              fromRect:NSZeroRect
+             operation:NSCompositingOperationSourceOver
+              fraction:1
+        respectFlipped:YES
+                 hints:nil];
+    [color setFill];
+    NSRectFillUsingOperation(r, NSCompositingOperationSourceIn);
+    CGContextEndTransparencyLayer(ctx);
+    [NSGraphicsContext restoreGraphicsState];
+}
+static void glyph(NSString *name, CGFloat x, CGFloat y, CGFloat size, NSColor *color) {
+    symbol([NSImage imageWithSystemSymbolName:name accessibilityDescription:nil], NSMakePoint(x, y), size,
+           color);
+}
+static void panel(NSRect rect) {
+    rounded(NSInsetRect(rect, .5, .5), 15, Panel, Border);
+}
+static void meter(CGFloat x, CGFloat y, CGFloat w, double percentage) {
+    rounded(NSMakeRect(x, y, w, 5), 2.5, White(.11), nil);
+    if (percentage > 0)
+        rounded(NSMakeRect(x, y, MAX(2, w * MIN(100, percentage) / 100.), 5), 2.5,
+                percentage >= 90 ? Amber : Blue, nil);
+}
+static void providerIcon(Provider p, CGFloat x, CGFloat y) {
+    if (p == Codex) {
+        glyph(@"terminal", x, y, 16, Ink);
+    } else if (p == Claude) {
+        [NSGraphicsContext saveGraphicsState];
+        CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+        CGContextTranslateCTM(ctx, x, y);
+        for (int i = 0; i < 12; i++) {
+            CGContextRotateCTM(ctx, M_PI / 6);
+            rounded(NSMakeRect(-1.05, -9, 2.1, 10), 1, rgb(0xf39572), nil);
+        }
+        [NSGraphicsContext restoreGraphicsState];
+    } else {
+        NSBezierPath *star = [NSBezierPath bezierPath];
+        [star moveToPoint:NSMakePoint(x, y - 11)];
+        [star curveToPoint:NSMakePoint(x + 11, y)
+             controlPoint1:NSMakePoint(x + 1.5, y - 4)
+             controlPoint2:NSMakePoint(x + 4, y - 1.5)];
+        [star curveToPoint:NSMakePoint(x, y + 11)
+             controlPoint1:NSMakePoint(x + 4, y + 1.5)
+             controlPoint2:NSMakePoint(x + 1.5, y + 4)];
+        [star curveToPoint:NSMakePoint(x - 11, y)
+             controlPoint1:NSMakePoint(x - 1.5, y + 4)
+             controlPoint2:NSMakePoint(x - 4, y + 1.5)];
+        [star curveToPoint:NSMakePoint(x, y - 11)
+             controlPoint1:NSMakePoint(x - 4, y - 1.5)
+             controlPoint2:NSMakePoint(x - 1.5, y - 4)];
+        [star closePath];
+        [[[NSGradient alloc] initWithStartingColor:rgb(0x50b6ff) endingColor:Violet] drawInBezierPath:star
+                                                                                                angle:45];
+    }
+}
+@implementation Control {
+    NSTrackingArea *_area;
+    BOOL _hover;
+}
 - (BOOL)isFlipped {
     return YES;
 }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_area)
+        [self removeTrackingArea:_area];
+    _area = [[NSTrackingArea alloc]
+        initWithRect:NSZeroRect
+             options:NSTrackingActiveInKeyWindow | NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect
+               owner:self
+            userInfo:nil];
+    [self addTrackingArea:_area];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    _hover = YES;
+    self.needsDisplay = YES;
+}
+- (void)mouseExited:(NSEvent *)event {
+    _hover = NO;
+    self.needsDisplay = YES;
+}
+- (void)resetCursorRects {
+    if (self.enabled)
+        [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor];
+}
 - (void)drawRect:(NSRect)dirty {
-    BOOL pressed = self.highlighted;
+    BOOL pressed = self.highlighted, active = self.enabled && (_hover || pressed);
     CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
-    if (self.tab || self.segment) {
-        NSColor *color = !self.enabled ? rgb(0xaab4c3) : self.primary ? Accent : pressed ? Ink : Muted;
-        if (self.segment && self.primary)
-            rounded(NSInsetRect(self.bounds, 0.5, 0.5), 7, Base, rgb(0xdce1ed));
-        if (self.tab && self.primary)
-            rounded(NSMakeRect(1, h - 3, w - 2, 3), 1.5, Accent, nil);
-        NSFont *font = [NSFont systemFontOfSize:self.tab ? 14 : 13
-                                         weight:self.primary ? NSFontWeightSemibold : NSFontWeightMedium];
-        NSDictionary *attrs = @{NSFontAttributeName : font, NSForegroundColorAttributeName : color};
-        NSSize sz = [self.title sizeWithAttributes:attrs];
-        [self.title drawAtPoint:NSMakePoint(round((w - sz.width) / 2), round((h - sz.height) / 2))
-                 withAttributes:attrs];
+    NSColor *fg = self.enabled ? Ink : rgb(0x787881);
+    NSRect bounds = NSInsetRect(self.bounds, 1, 1);
+    if (_kind == NavigationButton || _kind == ProviderButton) {
+        BOOL nav = _kind == NavigationButton, compact = w < 100;
+        if (_primary) {
+            rounded(bounds, 10, nav ? [Blue colorWithAlphaComponent:active ? .27 : .18] : White(.09),
+                    nav ? [Blue colorWithAlphaComponent:.17] : White(.04));
+            if (nav)
+                fg = Accent;
+        } else if (active)
+            rounded(bounds, 10, White(pressed ? .1 : .055), nil);
+        else if (self.enabled)
+            fg = rgb(0xc4c4ce);
+        CGFloat x = compact ? w / 2 : 23;
+        if (nav)
+            symbol(self.image, NSMakePoint(x, h / 2), 15.5, fg);
+        else
+            providerIcon(self.tag, x, h / 2);
+        if (!compact) {
+            label(self.title, 44, (h - 18) / 2, w - 52, 14, fg, _primary, NO);
+            if (!nav && _primary)
+                glyph(@"checkmark", w - 21, h / 2, 12, Accent);
+        }
         return;
     }
-    NSColor *fg = !self.enabled ? rgb(0x9ca8b9) : self.primary ? Base : Ink;
-    NSColor *bg = self.primary ? (pressed ? rgb(0x2648aa) : Accent) : (pressed ? Panel : Base);
-    rounded(NSInsetRect(self.bounds, 1, 1), 7, bg, self.primary ? nil : Border);
-    BOOL iconOnly = !self.title.length;
-    if (self.image) {
-        NSImage *image =
-            [self.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration
-                                                         configurationWithPointSize:13
-                                                                             weight:NSFontWeightMedium]];
-        NSRect r = NSMakeRect(iconOnly ? (NSWidth(self.bounds) - image.size.width) / 2 : 12,
-                              (NSHeight(self.bounds) - image.size.height) / 2, image.size.width,
-                              image.size.height);
-        [NSGraphicsContext saveGraphicsState];
-        CGContextBeginTransparencyLayer(NSGraphicsContext.currentContext.CGContext, NULL);
-        [image drawInRect:r
-                  fromRect:NSZeroRect
-                 operation:NSCompositingOperationSourceOver
-                  fraction:1
-            respectFlipped:YES
-                     hints:nil];
-        [fg setFill];
-        NSRectFillUsingOperation(r, NSCompositingOperationSourceIn);
-        CGContextEndTransparencyLayer(NSGraphicsContext.currentContext.CGContext);
-        [NSGraphicsContext restoreGraphicsState];
+    BOOL plain = _kind == SidebarButton || _kind == PagerButton;
+    if (plain) {
+        if (!active && self.enabled)
+            fg = rgb(0xc3c3cd);
+        if (active)
+            rounded(bounds, 8, White(pressed ? .12 : .08), nil);
+    } else if (_kind == FilterButton) {
+        rounded(bounds, 10,
+                _primary ? [Blue colorWithAlphaComponent:active ? .25 : .15]
+                : active ? Raised
+                         : Panel,
+                _primary ? [Blue colorWithAlphaComponent:.4] : Border);
+        fg = _primary ? Accent : Muted;
+    } else if (_primary && self.enabled) {
+        rounded(bounds, 11, pressed ? rgb(0x155eca) : active ? rgb(0x308aff) : rgb(0x1377f2), White(.15));
+        fg = NSColor.whiteColor;
+    } else {
+        rounded(bounds, 10, active ? rgb(0x303037) : Panel, Border);
     }
-    if (!iconOnly)
-        label(self.title, self.image ? 34 : 12, (h - 17) / 2, NSWidth(self.bounds) - (self.image ? 40 : 15),
-              13, fg, YES, NO);
+    BOOL iconOnly = !self.title.length;
+    if (self.image)
+        symbol(self.image, NSMakePoint(iconOnly ? w / 2 : 21, h / 2), _kind == SidebarButton ? 16 : 13, fg);
+    if (!iconOnly) {
+        CGFloat left = self.image ? 37 : 11;
+        CGFloat trailing = _kind == ModelButton ? 32 : 8;
+        label(self.title, left, (h - 17) / 2, w - left - trailing, 13, fg, _kind != PagerButton, NO);
+        if (_kind == ModelButton)
+            glyph(@"chevron.down", w - 18, h / 2, 10, Muted);
+    }
 }
 @end
 
+@implementation Sidebar
+- (BOOL)isFlipped {
+    return YES;
+}
+- (BOOL)mouseDownCanMoveWindow {
+    return YES;
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    CGFloat w = NSWidth(self.bounds);
+    for (Control *b in self.subviews) {
+        if (![b isKindOfClass:Control.class])
+            continue;
+        NSRect frame = b.frame;
+        frame.origin.x = w == RailWidth ? 18 : 13;
+        frame.size.width = w - 2 * frame.origin.x;
+        b.frame = frame;
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
+    BOOL rail = w == RailWidth;
+    // Let the system material supply the blur. Snapshots and reduced transparency use a solid base.
+    if (!self.window.isVisible ||
+        NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
+        [rgb(0x202026) setFill];
+        NSRectFill(NSIntersectionRect(self.bounds, dirty));
+    }
+    gradient(self.bounds, 0, [rgb(0x181922) colorWithAlphaComponent:.68],
+             [rgb(0x101014) colorWithAlphaComponent:.78]);
+    [White(.075) setFill];
+    NSRectFillUsingOperation(NSMakeRect(w - 1, 0, 1, h), NSCompositingOperationSourceOver);
+    [_logo drawInRect:NSMakeRect(rail ? (w - 50) / 2 : 12, 41, 50, 50)
+              fromRect:NSZeroRect
+             operation:NSCompositingOperationSourceOver
+              fraction:1
+        respectFlipped:YES
+                 hints:@{NSImageHintInterpolation : @(NSImageInterpolationHigh)}];
+    if (!rail) {
+        label(@"Token usage", 67, 47, 138, 15, Ink, YES, NO);
+        label(@"shitting detector", 67, 65, 138, 15, Ink, YES, NO);
+    }
+    [White(.085) setFill];
+    NSRectFillUsingOperation(NSMakeRect(22, 306, w - 44, 1), NSCompositingOperationSourceOver);
+    if (rail)
+        return;
+    label(@"Providers", 26, 327, 150, 13, Muted, YES, NO);
+    Dashboard *d = self.dashboard;
+    if (d.mode == ModelsMode || h < 564)
+        return;
+    if (d.source == GeminiCLI) {
+        glyph(@"terminal", 31, h - 39, 14, Muted);
+        label(@"Local tokens only", 49, h - 47, 158, 13, Muted, NO, NO);
+        return;
+    }
+    Reading readings[] = {d.stats.weekly, d.stats.shortTerm};
+    BOOL detail = h >= 685;
+    CGFloat y = h - (detail ? 182 : 65);
+    [White(.085) setFill];
+    NSRectFillUsingOperation(NSMakeRect(22, y, w - 44, 1), NSCompositingOperationSourceOver);
+    if (!detail) {
+        Reading sample = readings[d.five];
+        label(d.five ? @"5 hours" : @"Weekly", 23, y + 21, 98, 13, Muted, NO, NO);
+        label(sample.seen ? fmt(@"%@%%", pct(sample.used)) : @"—", 112, y + 21, 77, 13, Ink, YES, YES);
+        return;
+    }
+    label(@"Quota used", 23, y + 18, 154, 14, Ink, YES, NO);
+    for (int i = 0; i < 2; i++) {
+        Reading r = readings[i];
+        CGFloat line = y + 50 + 48 * i;
+        label(i ? @"5 hours" : @"Weekly", 23, line, 88, 13, Muted, NO, NO);
+        label(r.seen ? fmt(@"%@%%", pct(r.used)) : @"—", 114, line, 75, 13, Ink, YES, YES);
+        meter(23, line + 24, w - 46, r.seen ? r.used : 0);
+    }
+    Count last = MAX(readings[0].seen, readings[1].seen);
+    label(d.stats.quotaError ? @"Refresh failed"
+          : last             ? fmt(@"%@ KST", stamp(last, @"MMM d, HH:mm"))
+          : d.loading        ? @"Reading usage…"
+                             : @"No quota samples",
+          23, y + 145, w - 45, 12, d.stats.quotaError ? Amber : Muted, NO, NO);
+}
+@end
+
+@implementation HeaderBar
+- (BOOL)isFlipped {
+    return YES;
+}
+- (BOOL)mouseDownCanMoveWindow {
+    return YES;
+}
+- (void)drawRect:(NSRect)dirty {
+    [Base setFill];
+    NSRectFill(NSIntersectionRect(self.bounds, dirty));
+    Dashboard *d = self.dashboard;
+    BOOL models = d.mode == ModelsMode, resets = d.mode == ResetMode;
+    rule(68, 30, 1, 19);
+    NSString *title = @[ @"Overview", @"Tokens / 1 pp", @"T3 models", @"Reset history" ][d.mode];
+    CGFloat x = 87;
+    if (!models) {
+        NSString *provider = providerName(d.source);
+        CGFloat width =
+            ceil([provider sizeWithAttributes:@{
+                     NSFontAttributeName : [NSFont systemFontOfSize:21 weight:NSFontWeightSemibold]
+                 }]
+                     .width);
+        label(provider, x, 26, width + 5, 21, Muted, YES, NO);
+        glyph(@"chevron.right", x + width + 17, 40, 13, Muted);
+        x += width + 34;
+    }
+    label(title, x, 26, 355, 21, Ink, YES, NO);
+    if (models) {
+        glyph(@"calendar", 37, 98, 14, Muted);
+        label(d.dateRange, 56, 89, 464, 14, Muted, NO, NO);
+        label(@"All providers", 620, 89, 295, 13, Muted, NO, YES);
+    } else {
+        rounded(NSMakeRect(27.5, 80.5, 133, 34), 10, Panel, Border);
+        label(d.dateRange, 177, 89, 352, 13, Muted, NO, NO);
+        if (resets)
+            label(@"All models", 588, 89, 201, 13, Muted, NO, YES);
+    }
+}
+@end
+
+enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight = 106 };
+
 @implementation Dashboard {
     Hour slots[24], latest;
+    ActivePage active;
     Count start, end, total, t3, uncached, output, peak;
     double maxChange, rolling[24];
     Pool current, history;
@@ -145,12 +367,59 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
                                     userInfo:nil];
     [self addTrackingArea:tracking];
 }
+// Idle intervals collapse to a boundary. Keep the timestamp visible where labels fit.
+- (NSRect)resetBadge:(int)i {
+    CGFloat step = (CGFloat)PlotWidth / active.count;
+    CGFloat x = PlotX + i * step;
+    CGFloat room = Width - 52 - x;
+    for (int next = i + 1; next < active.count; next++) {
+        if (!active.markers[next].at)
+            continue;
+        room = (next - i) * step - 5;
+        break;
+    }
+    CGFloat width = room >= 102 ? 102 : room >= 65 ? 65 : 20;
+    return NSMakeRect(x - 10, 251, width, 19);
+}
+- (int)markerAt:(NSPoint)p {
+    if (_mode == RateMode)
+        for (int k = 0; k < active.count; k++) {
+            if (!active.markers[k].at)
+                continue;
+            NSRect rect = [self resetBadge:k];
+            if (NSPointInRect(p, rect) ||
+                (fabs(p.x - rect.origin.x - 10) < 4 && p.y >= 270 && p.y < FloorY + 4))
+                return k;
+        }
+    return -1;
+}
+- (void)resetCursorRects {
+    if (_mode == RateMode)
+        for (int i = 0; i < active.count; i++)
+            if (active.markers[i].at) {
+                NSRect r = [self resetBadge:i];
+                r.origin.y -= BodyTop;
+                [self addCursorRect:r cursor:NSCursor.pointingHandCursor];
+            }
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    p.y += BodyTop;
+    int index = [self markerAt:p];
+    if (index >= 0 && _openReset)
+        _openReset(active.markers[index].at);
+    else
+        [super mouseDown:event];
+}
 - (void)mouseMoved:(NSEvent *)e {
     if (_mode == ModelsMode || _mode == ResetMode)
         return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    p.y -= ToolbarHeight;
-    int i = NSPointInRect(p, NSMakeRect(64, 241, 816, 136)) ? (int)((p.x - 64) / 34) : -1;
+    p.y += BodyTop;
+    int count = _mode == RateMode ? active.count : 24;
+    int i = [self markerAt:p];
+    if (i < 0 && count && NSPointInRect(p, NSMakeRect(PlotX, 271, PlotWidth, 145)))
+        i = MIN(count - 1, (int)((p.x - PlotX) * count / PlotWidth));
     if (i != hover) {
         hover = i;
         self.needsDisplay = YES;
@@ -173,74 +442,89 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
     maxChange = 1;
     for (int i = 0; i < 24; i++)
         rolling[i] = NAN;
-    current = poolHours(_data, start, end);
-    history = poolHours(_data, start - 168, start);
+    active = (ActivePage){0};
+    if (_mode == RateMode) {
+        active = activePage(_data, _account, _activeOffset, _ratesOnly);
+        _activeOffset = active.page;
+        if (active.count) {
+            start = active.rows[0].hour;
+            end = active.rows[active.count - 1].hour + 1;
+        }
+    }
+    // Filter only the columns. Pool the full interval, including flat readings.
+    if (_mode == RateMode && active.count) {
+        current = poolHours(_data, start, end);
+        history = poolHours(_data, start - 168, start);
+    } else {
+        current = history = (Pool){0};
+    }
     const Hour *rows = _data.bytes;
     int n = 0;
-    for (NSUInteger i = 0; i < _data.length / sizeof(Hour); i++) {
-        Hour r = rows[i];
-        if (r.seen)
-            latest = r;
-        if (r.hour < start || r.hour >= end)
-            continue;
-        n++;
-        slots[r.hour - start] = r;
-        rolling[r.hour - start] = rollingRate(rows, i);
-        total += r.total;
-        t3 += r.t3;
-        output += r.output;
-        uncached += r.input;
-        peak = MAX(peak, r.total);
-        if (valid(r))
-            maxChange = MAX(maxChange, r.last - r.first);
+    if (_mode == RateMode) {
+        n = active.count;
+        memcpy(slots, active.rows, sizeof slots);
+        memcpy(rolling, active.rolling, sizeof rolling);
+    } else if (_mode == UsageMode) {
+        for (NSUInteger i = 0; i < _data.length / sizeof(Hour); i++) {
+            Hour r = rows[i];
+            if (r.seen)
+                latest = r;
+            if (r.hour < start || r.hour >= end)
+                continue;
+            n++;
+            slots[r.hour - start] = r;
+            total += r.total;
+            t3 += r.t3;
+            output += r.output;
+            uncached += r.input;
+            peak = MAX(peak, r.total);
+            if (valid(r))
+                maxChange = MAX(maxChange, r.last - r.first);
+        }
     }
     int height = _mode == ModelsMode ? 281 + RowHeight * (int)[_snapshot[@"models"] count] + 68
                                      : TableY + RowHeight * MAX(3, n) + 82;
     if (_mode == ResetMode)
-        height = 755;
-    [self setFrameSize:NSMakeSize(Width, ToolbarHeight + height)];
+        height = 734;
+    [self setFrameSize:NSMakeSize(Width, height - BodyTop)];
+    [self.window invalidateCursorRectsForView:self];
     self.needsDisplay = YES;
 }
-- (void)drawTitle {
-    badge(NSMakeRect(27, 15, 35, 35));
-    label(product, 73, 21, 302, 18, Ink, YES, NO);
-    rounded(NSMakeRect(376, 13, 280, 40), 10, Panel, nil);
-    rule(27, 108, 890, 1);
-    NSString *dates = _mode == ModelsMode
-                          ? (_snapshot.count ? fmt(@"%@ – %@", _snapshot[@"since"], _snapshot[@"until"])
-                                             : @"T3 Code snapshot")
-                      : _mode == ResetMode ? @"Reset history  ·  KST"
-                                           : fmt(@"%@ – %@  KST", stamp(start * 3600, @"MMM d, HH:mm"),
-                                                 stamp(MIN(end * 3600, self.now), @"MMM d, HH:mm"));
-    label(dates, 170, 126, 315, 13, Muted, NO, NO);
-    Reading w = _stats.weekly, s = _stats.shortTerm;
-    NSString *caption = nil;
+- (int)activePages {
+    return active.pages;
+}
+- (NSString *)dateRange {
     if (_mode == ModelsMode)
-        caption = @"T3 Code   /   All providers";
-    else if (_source == GeminiCLI)
-        caption = @"Gemini CLI   /   Local tokens only";
-    else if (!_account && _loading)
-        caption = @"Reading usage…";
-    else {
-        NSString *weekly = w.seen ? fmt(@"Weekly  %@%%", pct(w.used)) : @"Weekly  —";
-        NSString *shortText = s.seen ? fmt(@"5 hours  %@%%", pct(s.used)) : @"5 hours  —";
-        NSString *when = _stats.quotaError  ? @"Refresh failed"
-                         : w.seen || s.seen ? fmt(@"As of %@", stamp(MAX(w.seen, s.seen), @"MMM d, HH:mm"))
-                                            : @"No quota samples";
-        caption = fmt(@"%@     %@     %@", weekly, shortText, when);
+        return _snapshot.count ? fmt(@"%@ – %@", _snapshot[@"since"], _snapshot[@"until"])
+                               : @"T3 Code snapshot";
+    if (_mode == ResetMode) {
+        NSInteger count = boundaries(_account).length / sizeof(Boundary);
+        return count ? fmt(@"Reset %ld of %ld  ·  KST", (long)count - _resetIndex, (long)count)
+                     : @"Reset history  ·  KST";
     }
-    label(caption, 470, 126, 446, 12.5, _stats.quotaError ? Amber : Ink, YES, YES);
+    if (_mode == RateMode && !active.count)
+        return @"Active hours  ·  KST";
+    return fmt(@"%@ – %@  KST", stamp(start * 3600, @"MMM d, HH:mm"),
+               stamp(MIN(end * 3600, self.now), @"MMM d, HH:mm"));
 }
 - (void)metrics:(NSArray *)names values:(NSArray *)values details:(NSArray *)details {
-    rounded(NSMakeRect(27, 83, 890, 112), 12, Panel, nil);
-    for (int i = 0; i < 3; i++)
-        rule((int[]){258, 457, 675}[i], 102, 1, 73);
-    int x[] = {48, 280, 479, 697};
+    NSArray *icons = _mode == ModelsMode
+                         ? @[ @"square.stack.3d.up", @"cube", @"externaldrive", @"arrow.up.right" ]
+                     : _mode == RateMode
+                         ? @[ @"chart.bar", @"calendar", @"arrow.up.arrow.down", @"gauge" ]
+                         : @[
+                               @"square.stack.3d.up",
+                               _source == Gemini || _source == GeminiCLI ? @"externaldrive" : @"terminal",
+                               @"arrow.down.left", _source == GeminiCLI ? @"arrow.up.right" : @"gauge"
+                           ];
     for (int i = 0; i < 4; i++) {
-        label(names[i], x[i], 100, 185, 13, Muted, NO, NO);
-        label(_data || _mode == ModelsMode ? values[i] : @"…", x[i] - 1, 119, 194,
-              i == 3 && [values[i] length] > 6 ? 24 : 29, i == 0 ? Accent : Ink, YES, NO);
-        label(details[i], x[i], 161, 196, 12, Muted, NO, NO);
+        CGFloat x = 27 + 226 * i;
+        panel(NSMakeRect(x, 83, 212, 112));
+        glyph(icons[i], x + 184, 109, 14, i == 0 ? Accent : Muted);
+        label(names[i], x + 17, 100, 155, 13, Muted, NO, NO);
+        label(_data || _mode == ModelsMode ? values[i] : @"…", x + 16, 120, 184,
+              [values[i] length] > 8 ? 23 : 28, Ink, YES, NO);
+        label(details[i], x + 17, 162, 183, 12, Muted, NO, NO);
     }
 }
 - (void)drawSummary {
@@ -275,84 +559,179 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
               fmt(@"%@ output", shortNumber(output)), info
           ]];
     if (reading.seen) {
-        rounded(NSMakeRect(824, 136, 70, 6), 3, Border, nil);
-        rounded(NSMakeRect(824, 136, MIN(70, 0.7 * reading.used), 6), 3, Accent, nil);
+        meter(835, 136, 62, reading.used);
     }
 }
 - (void)drawGraph {
-    label(@"Hourly usage", 28, 217, 245, 17, Ink, YES, NO);
-    rounded(NSMakeRect(606, 224, 17, 9), 3, Accent, nil);
-    label(@"Tokens", 631, 219, 68, 13, Muted, NO, NO);
-    if (_source != GeminiCLI) {
-        [Amber setFill];
-        NSRectFill(NSMakeRect(703, 228, 20, 2));
-        point(713, 229, 4, Amber);
-        label(@"Quota change (pp)", 732, 219, 180, 13, Muted, NO, NO);
-    } else
-        label(@"Gemini CLI  ·  tokens only", 703, 219, 214, 13, Muted, NO, NO);
-    const int floorY = 355, range = 96;
-    double scale = pow(10, floor(log10((double)peak)));
-    double axis = ceil(peak / scale * 2) * scale / 2;
+    BOOL rates = _mode == RateMode;
+    double reference = pooledRate(history);
+    int count = rates ? active.count : 24;
+    panel(NSMakeRect(27, 212, 890, 216));
+    label(rates ? fmt(_ratesOnly ? @"Tokens / 1 pp  ·  %d measured %@" : @"Tokens / 1 pp  ·  %d active %@",
+                      count, count == 1 ? @"hour" : @"hours")
+                : @"Hourly usage",
+          46, 228, 336, 17, Ink, YES, NO);
+    if (rates) {
+        rounded(NSMakeRect(408, 234, 13, 9), 3, Blue, nil);
+        label(@"Hourly", 427, 230, 62, 13, Muted, NO, NO);
+        rounded(NSMakeRect(492, 234, 13, 9), 3, Amber, nil);
+        label(@"Below reference", 511, 230, 120, 13, Muted, NO, NO);
+        label(@"– –  Prior 7 days", 641, 230, 138, 13, Muted, NO, NO);
+        glyph(@"arrow.counterclockwise", 827, 238, 12, Violet);
+        label(@"Reset", 842, 230, 61, 13, Violet, NO, NO);
+    } else {
+        rounded(NSMakeRect(599, 234, 14, 9), 3, Blue, nil);
+        label(@"Tokens", 620, 230, 68, 13, Muted, NO, NO);
+        if (_source != GeminiCLI) {
+            [Amber setFill];
+            NSRectFill(NSMakeRect(695, 238, 18, 2));
+            point(704, 239, 3.5, Amber);
+            label(@"Quota change (pp)", 722, 230, 176, 13, Muted, NO, NO);
+        } else
+            label(@"Gemini CLI  ·  tokens only", 694, 230, 203, 13, Muted, NO, YES);
+    }
+    if (!count) {
+        label(_data
+                  ? _ratesOnly
+                        ? @"No measured rates. Clear Rates only to include hours with incomplete readings."
+                        : @"No local token activity for this selection."
+                  : @"Reading usage…",
+              46, 306, 675, 14, Muted, NO, NO);
+        return;
+    }
+    double top = peak;
+    if (rates) {
+        top = isfinite(reference) ? reference : 1;
+        for (int i = 0; i < count; i++)
+            top = fmax(top, perPoint(slots[i]));
+    }
+    double scale = pow(10, floor(log10(top))), axis = ceil(top / scale * 2) * scale / 2;
     for (int j = 0; j < 3; j++) {
-        int y = floorY - j * range / 2;
-        rule(64, y, 816, 1);
-        label(shortNumber(llround(axis * j / 2)), 7, y - 7, 50, 11, Muted, NO, YES);
-        if (_source != GeminiCLI)
-            label(fmt(@"%g", maxChange * j / 2), 891, y - 7, 44, 11, Muted, NO, NO);
+        int y = FloorY - PlotHeight * j / 2;
+        rule(PlotX, y, PlotWidth, 1);
+        label(shortNumber(llround(axis * j / 2)), 29, y - 7, 61, 11, Muted, NO, YES);
+        if (!rates && _source != GeminiCLI)
+            label(fmt(@"%g", maxChange * j / 2), PlotX + PlotWidth + 11, y - 7, 53, 11, Muted, NO, NO);
     }
     NSBezierPath *path = [NSBezierPath bezierPath];
     BOOL join = NO;
-    for (int i = 0; i < 24; i++) {
-        CGFloat x = 81 + 34 * i;
+    CGFloat step = (CGFloat)PlotWidth / count, bar = MIN(32, step * .61);
+    for (int i = 0; i < count; i++) {
+        CGFloat x = PlotX + (i + .5) * step;
         Hour r = slots[i];
         if (i == hover)
-            rounded(NSMakeRect(x - 16, 253, 32, 106), 6, [Ink colorWithAlphaComponent:.07], nil);
-        if (r.total) {
-            CGFloat h = MAX(2, range * r.total / axis);
-            rounded(NSMakeRect(x - 10, floorY - h, 20, h), 4, i == hover ? Accent : rgb(0x6185e9), nil);
-        }
-        label(fmt(@"%02lld", (start + i + 9) % 24), x - 7, 365, 25, 11, i == hover ? Ink : Muted, NO, NO);
-        if (_source == GeminiCLI || !valid(r) || !r.hour) {
+            rounded(NSMakeRect(x - step / 2 + 1, 267, step - 2, 118), 6, White(.055), nil);
+        double value = rates ? perPoint(r) : r.total;
+        if (value > 0 && isfinite(value)) {
+            CGFloat height = MAX(2, PlotHeight * value / axis);
+            BOOL low = rates && value < reference;
+            gradient(NSMakeRect(x - bar / 2, FloorY - height, bar, height), MIN(4.5, height / 2),
+                     low          ? Amber
+                     : i == hover ? rgb(0x92caff)
+                                  : rgb(0x55a6ff),
+                     low ? rgb(0xe68539) : rgb(0x2670ea));
+        } else if (rates)
+            label(@"—", x - 6, 359, 20, 12, Muted, NO, NO);
+        Count hour = rates ? r.hour : start + i;
+        label(fmt(@"%02lld", (hour + 9) % 24), x - 7, 389, 22, 11.5, i == hover ? Ink : Muted, NO, NO);
+        if (!i || (hour + 9) / 24 != ((rates ? slots[i - 1].hour : hour - 1) + 9) / 24)
+            label(stamp(hour * 3600, @"MM/dd"), x - 14, 403, 36, 10, Muted, NO, NO);
+        if (rates || _source == GeminiCLI || !valid(r) || !r.hour) {
             join = NO;
             continue;
         }
-        NSPoint p = NSMakePoint(x, floorY - range * (r.last - r.first) / maxChange);
+        NSPoint p = NSMakePoint(x, FloorY - PlotHeight * (r.last - r.first) / maxChange);
         if (join && !(r.flags & Partial))
             [path lineToPoint:p];
         else
             [path moveToPoint:p];
         join = YES;
     }
-    path.lineWidth = 2.2;
-    path.lineJoinStyle = NSLineJoinStyleRound;
-    [Amber setStroke];
-    [path stroke];
-    for (int i = 0; i < 24; i++) {
-        Hour r = slots[i];
-        if (_source == GeminiCLI || !valid(r) || !r.hour)
-            continue;
-        CGFloat x = 81 + 34 * i, y = floorY - range * (r.last - r.first) / maxChange;
-        point(x, y, 5, Base);
-        point(x, y, 3.4, Amber);
+    if (rates) {
+        if (isfinite(reference)) {
+            CGFloat y = FloorY - PlotHeight * reference / axis;
+            NSBezierPath *line = [NSBezierPath bezierPath];
+            [line moveToPoint:NSMakePoint(PlotX, y)];
+            [line lineToPoint:NSMakePoint(PlotX + PlotWidth, y)];
+            [line setLineDash:(CGFloat[]){6, 4} count:2 phase:0];
+            [rgb(0xbfc0ce) setStroke];
+            line.lineWidth = 1.4;
+            [line stroke];
+        }
+        for (int i = 0; i < count; i++) {
+            if (!active.markers[i].at)
+                continue;
+            CGFloat x = PlotX + i * step;
+            NSBezierPath *line = [NSBezierPath bezierPath];
+            [line moveToPoint:NSMakePoint(x, 273)];
+            [line lineToPoint:NSMakePoint(x, FloorY + 4)];
+            [line setLineDash:(CGFloat[]){4, 3} count:2 phase:0];
+            [Violet setStroke];
+            line.lineWidth = 1.6;
+            [line stroke];
+            NSRect badge = [self resetBadge:i];
+            rounded(badge, 7, i == hover ? rgb(0x514371) : rgb(0x39304f), nil);
+            glyph(@"arrow.counterclockwise", x, 260, 11, Violet);
+            if (NSWidth(badge) > 20) {
+                Boundary b = active.markers[i];
+                NSString *when = stamp(b.at, NSWidth(badge) > 80 ? @"MM/dd HH:mm" : @"HH:mm");
+                NSString *text = active.resetCounts[i] > 1 ? fmt(@"%d resets", active.resetCounts[i])
+                                                           : fmt(@"%@%@", b.estimated ? @"~" : @"", when);
+                label(text, x + 10, 253, NSWidth(badge) - 20, 10.5, Violet, YES, NO);
+            }
+        }
+    } else if (_source != GeminiCLI) {
+        path.lineWidth = 2.2;
+        path.lineJoinStyle = NSLineJoinStyleRound;
+        [Amber setStroke];
+        [path stroke];
+        for (int i = 0; i < count; i++) {
+            Hour r = slots[i];
+            if (!valid(r) || !r.hour)
+                continue;
+            CGFloat x = PlotX + (i + .5) * step, y = FloorY - PlotHeight * (r.last - r.first) / maxChange;
+            point(x, y, 5, Panel);
+            point(x, y, 3.4, Amber);
+        }
     }
-    if (hover >= 0) {
+    if (hover >= 0 && hover < count) {
         Hour r = slots[hover];
-        CGFloat x = hover < 17 ? 100 + 34 * hover : -137 + 34 * hover;
-        rounded(NSMakeRect(x, 262, 198, 81), 10, rgb(0xf9fafc), rgb(0xcad4e4));
-        label(stamp((start + hover) * 3600, @"MMM d, HH:mm 'KST'"), x + 13, 272, 178, 12, Ink, YES, NO);
-        label(r.hour ? (r.total ? fmt(@"%@ tokens", number(r.total)) : @"Quota sample only")
-                     : @"No activity recorded",
-              x + 13, 293, 178, 13, Accent, YES, NO);
-        label(_source == GeminiCLI && r.hour ? fmt(@"%@ output", number(r.output))
-              : r.hour && valid(r)           ? fmt(@"Quota change   +%g pp", r.last - r.first)
-                                             : @"No comparable samples",
-              x + 13, 315, 178, 12, Amber, NO, NO);
+        CGFloat center = PlotX + (hover + .5) * step;
+        BOOL reset = rates && active.markers[hover].at;
+        CGFloat w = reset ? 280 : 228;
+        CGFloat x = center < 480 ? center + 19 : center - 19 - w;
+        rounded(NSMakeRect(x, 267, w, reset ? 112 : 88), 11, rgb(0x28282f), rgb(0x464650));
+        label(stamp((rates ? r.hour : start + hover) * 3600, @"MMM d, HH:mm 'KST'"), x + 14, 278, w - 25,
+              12, Ink, YES, NO);
+        NSString *value = r.hour ? (r.total ? fmt(@"%@ tokens", number(r.total)) : @"Quota sample only")
+                                 : @"No activity recorded";
+        if (rates)
+            value = isfinite(perPoint(r)) ? fmt(@"%@ tokens / pp", number(llround(perPoint(r))))
+                    : valid(r)            ? @"No quota change"
+                                          : @"No comparable readings";
+        label(value, x + 14, 301, w - 25, 13, Accent, YES, NO);
+        NSString *detail = _source == GeminiCLI && r.hour ? fmt(@"%@ output", number(r.output))
+                           : r.hour && valid(r)           ? fmt(@"Quota change   +%g pp", r.last - r.first)
+                                                          : @"No comparable samples";
+        if (rates)
+            detail = isfinite(rolling[hover]) ? fmt(@"3h pooled    %@ / pp", rateLabel(rolling[hover]))
+                                              : fmt(@"%@ tokens", number(r.total));
+        label(detail, x + 14, 325, w - 25, 12, rates ? Muted : Amber, NO, NO);
+        if (reset) {
+            Boundary b = active.markers[hover];
+            NSString *tag = active.resetCounts[hover] > 1
+                                ? fmt(@"%d resets · last", active.resetCounts[hover])
+                            : b.estimated ? @"Reset observed"
+                                          : @"Scheduled reset";
+            label(fmt(@"%@   %@", tag, stamp(b.at, @"MMM d, HH:mm")), x + 14, 349, w - 23, 12, Violet, YES,
+                  NO);
+        }
     }
 }
 - (void)drawRates {
     double rate = pooledRate(current), reference = pooledRate(history);
     double diff = 100 * (rate / reference - 1);
-    NSArray *names = @[ @"Tokens / 1 pp", @"Prior 7 days", @"vs. prior 7 days", @"Observed change" ];
+    NSArray *names = @[ @"Pooled tokens / 1 pp", @"Prior 7 days", @"vs. prior 7 days", @"Observed change" ];
     NSArray *values = @[
         rateLabel(rate), rateLabel(reference), deltaLabel(diff),
         current.hours ? fmt(@"+%g pp", current.points) : @"—"
@@ -364,60 +743,10 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
         : diff < 0      ? @"Fewer tokens per point"
         : diff > 0      ? @"More tokens per point"
                         : @"Same rate",
-        fmt(@"%d eligible hours", current.hours)
+        fmt(@"%d eligible %@ in range", current.hours, current.hours == 1 ? @"hour" : @"hours")
     ];
     [self metrics:names values:values details:details];
-    label(@"Tokens per percentage point", 28, 217, 342, 17, Ink, YES, NO);
-    rounded(NSMakeRect(517, 223, 16, 10), 3, Accent, nil);
-    label(@"Hourly", 540, 219, 75, 13, Muted, NO, NO);
-    rounded(NSMakeRect(611, 223, 16, 10), 3, Amber, nil);
-    label(@"Below reference", 634, 219, 124, 13, Muted, NO, NO);
-    label(@"– –  Prior 7 days", 778, 219, 137, 13, rgb(0x7364b5), NO, NO);
-    double top = isfinite(reference) ? reference : 1;
-    for (int i = 0; i < 24; i++)
-        top = fmax(top, perPoint(slots[i]));
-    double scale = pow(10, floor(log10(top))), axis = ceil(top / scale * 2) * scale / 2;
-    for (int j = 0; j < 3; j++) {
-        rule(64, 355 - 48 * j, 816, 1);
-        label(shortNumber(llround(axis * j / 2)), 3, 348 - 48 * j, 55, 11, Muted, NO, YES);
-    }
-    for (int i = 0; i < 24; i++) {
-        CGFloat x = 81 + 34 * i;
-        Hour r = slots[i];
-        double value = perPoint(r);
-        if (i == hover)
-            rounded(NSMakeRect(x - 16, 253, 32, 106), 6, [Ink colorWithAlphaComponent:.07], nil);
-        if (isfinite(value)) {
-            CGFloat height = MAX(2, 96 * value / axis);
-            rounded(NSMakeRect(x - 10, 355 - height, 20, height), 4, value < reference ? Amber : Accent,
-                    nil);
-        } else if (r.hour)
-            label(@"—", x - 6, 335, 20, 12, Muted, NO, NO);
-        label(fmt(@"%02lld", (start + i + 9) % 24), x - 7, 365, 25, 11, i == hover ? Ink : Muted, NO, NO);
-    }
-    if (isfinite(reference)) {
-        CGFloat y = 355 - 96 * reference / axis;
-        NSBezierPath *line = [NSBezierPath bezierPath];
-        [line moveToPoint:NSMakePoint(64, y)];
-        [line lineToPoint:NSMakePoint(880, y)];
-        [line setLineDash:(CGFloat[]){6, 4} count:2 phase:0];
-        [rgb(0x7364b5) setStroke];
-        line.lineWidth = 1.6;
-        [line stroke];
-    }
-    if (hover >= 0) {
-        Hour r = slots[hover];
-        CGFloat x = hover < 17 ? 100 + 34 * hover : -145 + 34 * hover;
-        rounded(NSMakeRect(x, 262, 208, 81), 10, rgb(0xf9fafc), rgb(0xcad4e4));
-        label(stamp((start + hover) * 3600, @"MMM d, HH:mm 'KST'"), x + 12, 271, 190, 12, Ink, YES, NO);
-        label(isfinite(perPoint(r)) ? fmt(@"%@ tokens / pp", number(llround(perPoint(r))))
-              : r.hour              ? @"No hourly estimate"
-                                    : @"No activity recorded",
-              x + 12, 292, 190, 13, Accent, YES, NO);
-        label(isfinite(rolling[hover]) ? fmt(@"3h pooled    %@ / pp", rateLabel(rolling[hover]))
-                                       : @"No 3h estimate",
-              x + 12, 315, 185, 12, Muted, NO, NO);
-    }
+    [self drawGraph];
 }
 - (void)drawModels {
     NSArray *models = _snapshot[@"models"];
@@ -450,7 +779,7 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
     NSArray *titles =
         @[ @"Provider", @"Model", @"Token share", @"Total tokens", @"Cached input", @"Output" ];
     int left[] = {39, 161, 407, 588, 706, 812}, width[] = {115, 235, 165, 108, 100, 94};
-    rounded(NSMakeRect(27, 251, 890, 30), 6, Panel, nil);
+    rounded(NSMakeRect(27, 251, 890, 30), 9, Raised, nil);
     for (int i = 0; i < 6; i++)
         label(titles[i], left[i], 258, width[i], 12, Muted, YES, i >= 3);
     int y = 281;
@@ -463,7 +792,7 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
                 ?: provider;
         NSColor *color = [provider isEqual:@"claude"]  ? Amber
                          : [provider isEqual:@"codex"] ? Accent
-                                                       : rgb(0x7364b5);
+                                                       : Violet;
         label(name, left[0], y + 10, width[0], 13, color, YES, NO);
         label(row[@"model"], left[1], y + 10, width[1], 13, Ink, YES, NO);
         rounded(NSMakeRect(left[2], y + 15, 100, 7), 3, Border, nil);
@@ -508,7 +837,7 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
     double change = before > 0 && after > 0 ? (after / before - 1) * 100 : NAN;
     for (int j = 0; j < 2; j++) {
         CGFloat x = 27 + j * 450;
-        rounded(NSMakeRect(x, 156, 440, 152), 12, Panel, nil);
+        panel(NSMakeRect(x, 156, 440, 152));
         label(j ? @"Quota used per million tokens" : @"Total tokens", x + 18, 172, 266, 14, Ink, YES, NO);
         double values[] = {j ? before : c.allBefore, j ? after : c.allAfter};
         double diff = j                           ? change
@@ -518,11 +847,10 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
         for (int k = 0; k < 2; k++) {
             CGFloat y = 212 + k * 32;
             label(k ? @"After" : @"Before", x + 18, y - 3, 56, 13, Muted, NO, NO);
-            rounded(NSMakeRect(x + 78, y, 215, 11), 4, Border, nil);
+            rounded(NSMakeRect(x + 78, y, 215, 11), 4, Track, nil);
             double top = fmax(values[0], values[1]);
             if (top > 0 && values[k] > 0)
-                rounded(NSMakeRect(x + 78, y, 215 * values[k] / top, 11), 4, k ? Accent : rgb(0x9fadc4),
-                        nil);
+                rounded(NSMakeRect(x + 78, y, 215 * values[k] / top, 11), 4, k ? Blue : rgb(0x838496), nil);
             NSString *metric = @"—";
             if (isfinite(values[k]))
                 metric = j ? fmt(@"%.4f pp", values[k]) : shortNumber(values[k]);
@@ -542,7 +870,7 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
         @"pp / 1M after", @"Change"
     ];
     int left[] = {38, 108, 247, 380, 493, 601, 722, 830}, width[] = {64, 130, 122, 105, 98, 111, 98, 76};
-    rounded(NSMakeRect(27, 370, 890, 31), 6, Panel, nil);
+    rounded(NSMakeRect(27, 370, 890, 31), 9, Raised, nil);
     for (int k = 0; k < 8; k++)
         label(head[k], left[k], 378, width[k], 12, Muted, YES, k != 0);
     int prior = 0, y = 401;
@@ -578,17 +906,16 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
 
 - (void)drawTable {
     BOOL rates = _mode == RateMode;
-    label(rates ? @"Hourly comparison" : @"Hourly breakdown", 28, 397, 240, 17, Ink, YES, NO);
+    label(rates ? @"Hourly comparison" : @"Hourly breakdown", 28, 445, 240, 17, Ink, YES, NO);
     if (rates)
-        label(_five ? @"1 pp = one percentage point of 5-hour quota"
-                    : @"1 pp = one percentage point of weekly quota",
-              340, 400, 574, 12, Muted, NO, YES);
+        label(@"1 pp = one percentage point   ·   Select a reset marker for a comparison", 307, 448, 607,
+              12, Muted, NO, YES);
     else if (_source == GeminiCLI)
-        label(@"Local assistant messages  ·  quota unavailable", 340, 400, 574, 12, Muted, NO, YES);
+        label(@"Local assistant messages  ·  quota unavailable", 340, 448, 574, 12, Muted, NO, YES);
     else
         label(latest.seen ? fmt(@"Last quota sample   %@ KST", stamp(latest.seen, @"MMM d, HH:mm"))
                           : @"No quota samples",
-              537, 400, 378, 12, Muted, NO, YES);
+              537, 448, 378, 12, Muted, NO, YES);
     NSArray *titles = @[
         @"Hour", @"Total tokens", _source == Claude ? @"Input + writes" : @"Uncached in", @"Output",
         _five ? @"5h used" : @"Weekly used", @"Change", @"pp / 1M", @"Sample"
@@ -608,9 +935,9 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
             @"Hour", @"Total tokens", @"Uncached in", @"Output", @"Cached input", @"Cache %", @"Output %",
             @"Sample"
         ];
-    rounded(NSMakeRect(27, 423, 890, 28), 6, Panel, nil);
+    rounded(NSMakeRect(27, 474, 890, 32), 9, Raised, nil);
     for (int i = 0; i < 8; i++)
-        label(titles[i], left[i], 429, width[i], 12, Muted, YES, i > 0 && i < 7);
+        label(titles[i], left[i], 482, width[i], 12, Muted, YES, i > 0 && i < 7);
     int n = 0;
     for (int i = 23; i >= 0; i--) {
         Hour r = slots[i];
@@ -628,6 +955,8 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
                          : r.flags & Partial  ? @"Partial"
                          : r.first < 0        ? @"No quota"
                                               : @"";
+        if (rates && active.markers[i].at)
+            note = active.markers[i].at < r.hour * 3600 ? @"After reset" : @"Reset";
         if (_source == GeminiCLI)
             note = @"";
         if (!r.total && r.seen)
@@ -655,10 +984,11 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
             ];
             for (int k = 0; k < 8; k++)
                 label(cells[k], left[k], y + 10, width[k], k == 7 ? 12 : 13,
-                      k == 7               ? Muted
-                      : k == 3             ? Accent
-                      : k == 5 && diff < 0 ? Amber
-                                           : Ink,
+                      k == 7 && active.markers[i].at ? Violet
+                      : k == 7                       ? Muted
+                      : k == 3                       ? Accent
+                      : k == 5 && diff < 0           ? Amber
+                                                     : Ink,
                       k == 3, k > 0 && k < 7);
         } else {
             if (_source == GeminiCLI)
@@ -676,10 +1006,10 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
         }
         rule(28, y + RowHeight - 1, 888, 1);
     }
-    if (!n)
+    if (!n && !rates)
         label(_data ? @"No local activity for this period. Select an earlier period or another model."
                     : @"Reading usage…",
-              38, 475, 690, 14, Muted, NO, NO);
+              38, TableY + 22, 690, 14, Muted, NO, NO);
     int y = TableY + MAX(n, 3) * RowHeight + 14;
     if (_source == Gemini && _stats.quotaError) {
         label(@"Antigravity quota could not be refreshed. Verify access with agy usage --json. Any "
@@ -723,11 +1053,11 @@ static void point(CGFloat x, CGFloat y, CGFloat r, NSColor *c) {
 }
 - (void)drawRect:(NSRect)dirty {
     [Base setFill];
-    NSRectFill(dirty);
-    [self drawTitle];
+    NSRectFill(NSIntersectionRect(self.bounds, dirty));
+
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *transform = [NSAffineTransform transform];
-    [transform translateXBy:0 yBy:ToolbarHeight];
+    [transform translateXBy:0 yBy:-BodyTop];
     [transform concat];
     if (_mode == ResetMode)
         [self drawResets];

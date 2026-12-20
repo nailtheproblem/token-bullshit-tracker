@@ -2,11 +2,23 @@
 #import "Style.h"
 #import "Usage.h"
 
-enum { Width = 944, ToolbarHeight = 88, TableY = 451, RowHeight = 36 };
+enum {
+    Width = 944,
+    SidebarWidth = 212,
+    RailWidth = 86,
+    HeaderHeight = 132,
+    BodyTop = 75,
+    TableY = 506,
+    RowHeight = 38
+};
 typedef NS_ENUM(NSInteger, ScreenMode) { UsageMode, RateMode, ModelsMode, ResetMode };
 @interface Dashboard : NSView
 @property NSData *data;
 @property int offset;
+@property int activeOffset;
+@property BOOL ratesOnly;
+@property (copy) void (^openReset)(Count at);
+@property (readonly) int activePages;
 @property BOOL failed;
 @property Provider source;
 @property BOOL five;
@@ -18,9 +30,25 @@ typedef NS_ENUM(NSInteger, ScreenMode) { UsageMode, RateMode, ModelsMode, ResetM
 @property NSDictionary *snapshot;
 @property Count now;
 - (void)update;
+- (NSString *)dateRange;
 @end
+@interface HeaderBar : NSView
+@property (weak) Dashboard *dashboard;
+@end
+@interface Sidebar : NSView
+@property NSImage *logo;
+@property (weak) Dashboard *dashboard;
+@end
+typedef NS_ENUM(NSInteger, ButtonKind) {
+    ActionButton,
+    NavigationButton,
+    ProviderButton,
+    PagerButton,
+    SidebarButton,
+    FilterButton,
+    ModelButton
+};
 @interface Control : NSButton
 @property BOOL primary;
-@property BOOL tab;
-@property BOOL segment;
+@property ButtonKind kind;
 @end

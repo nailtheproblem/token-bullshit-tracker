@@ -1,6 +1,9 @@
-#import "../src/Style.h"
+#import <AppKit/AppKit.h>
 int main(void) {
     @autoreleasepool {
+        NSImage *logo = [[NSImage alloc] initWithContentsOfFile:@"assets/detector.png"];
+        if (!logo.isValid)
+            return 1;
         for (int size = 16; size <= 512; size *= 2) {
             if (size == 64)
                 continue;
@@ -20,10 +23,11 @@ int main(void) {
                 [NSGraphicsContext saveGraphicsState];
                 NSGraphicsContext.currentContext =
                     [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
-                CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-                CGContextTranslateCTM(ctx, 0, n);
-                CGContextScaleCTM(ctx, 1, -1);
-                badge(NSMakeRect(n * .092, n * .092, n * .816, n * .816));
+                NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+                [logo drawInRect:NSMakeRect(0, 0, n, n)
+                        fromRect:NSZeroRect
+                       operation:NSCompositingOperationSourceOver
+                        fraction:1];
                 [NSGraphicsContext restoreGraphicsState];
                 NSString *name = [NSString stringWithFormat:@"build/Icon.iconset/icon_%dx%d%@.png", size,
                                                             size, scale == 2 ? @"@2x" : @""];

@@ -67,3 +67,53 @@ NSString *resetCSV(NSData *data, Count now) {
     }
     return s;
 }
+
+static BOOL displayed(Hour row, BOOL ratesOnly) {
+    return row.total > 0 && (!ratesOnly || isfinite(perPoint(row)));
+}
+ActivePage activePage(NSData *data, NSData *account, int page, BOOL ratesOnly) {
+    const Hour *rows = data.bytes;
+    NSUInteger length = data.length / sizeof(Hour);
+    int count = 0;
+    for (NSUInteger i = 0; i < length; i++)
+        if (displayed(rows[i], ratesOnly))
+            count++;
+    ActivePage pageData = {.pages = (count + 23) / 24};
+    if (!count)
+        return pageData;
+    pageData.page = MAX(0, MIN(page, pageData.pages - 1));
+    int end = count - pageData.page * 24, start = MAX(0, end - 24);
+    Count previousEnd = 0;
+    int index = 0;
+    for (NSUInteger i = 0; i < length && index < end; i++) {
+        if (!displayed(rows[i], ratesOnly))
+            continue;
+        if (index++ < start) {
+            previousEnd = (rows[i].hour + 1) * 3600;
+            continue;
+        }
+        int col = pageData.count++;
+        pageData.rows[col] = rows[i];
+        // Preserve real three-clock-hour windows even when the chart hides inactive hours.
+        pageData.rolling[col] = rollingRate(rows, i);
+    }
+    // The underlying account can record a reset during an idle interval or another model's run.
+    // Mark the first active hour at or after the reset, including at a page boundary.
+    if (!previousEnd)
+        previousEnd = pageData.rows[0].hour * 3600;
+    const Hour *aggregate = account.bytes;
+    for (NSUInteger i = 0; i < account.length / sizeof(Hour); i++) {
+        Count t = aggregate[i].boundary;
+        if (t < previousEnd || !t)
+            continue;
+        int col = 0;
+        while (col < pageData.count && (pageData.rows[col].hour + 1) * 3600 <= t)
+            col++;
+        if (col == pageData.count)
+            continue;
+        pageData.resetCounts[col]++;
+        if (t >= pageData.markers[col].at)
+            pageData.markers[col] = (Boundary){t, aggregate[i].estimated};
+    }
+    return pageData;
+}

@@ -1,8 +1,8 @@
-# Token usage shitting detector
+# <img src="assets/detector.png" alt="" width="50" valign="middle"> Token usage shitting detector
 
 A native macOS monitor for Codex, Claude Code and Gemini. Compare hourly token counts with quota readings and measure what changed after a quota reset. The terminal watcher runs independently of the app.
 
-![Dashboard with synthetic Codex usage over 24 hourly buckets](docs/dashboard.png)
+![Dark dashboard comparing 24 measured hours of synthetic Codex usage](docs/dashboard.png)
 
 ## Install
 
@@ -19,7 +19,7 @@ The build signs the app locally. Installation writes the app to `~/Applications`
 
 ## Compare hourly usage
 
-**Overview** opens on Codex. Switch providers at the top of the window. The quota control switches between the weekly and five-hour windows when records exist. The model menu filters tokens within the selected source.
+**Overview** opens on Codex. Switch providers in the sidebar. Use the sidebar button or Command + \ for an icon-only layout. The sidebar respects the macOS Reduce Transparency setting. The quota control switches between the weekly and five-hour windows when records exist. The model menu filters tokens within the selected source.
 
 | Source | Token records | Quota readings |
 | --- | --- | --- |
@@ -39,11 +39,17 @@ The build signs the app locally. Installation writes the app to `~/Applications`
 
 The totals include cached input. An eligible hour has local tokens and comparable quota samples. A zero denominator, gap with a change, reset, negative net change or missing quota produces a dash. Each three-hour calculation requires all three hours to be eligible. The current hour is incomplete.
 
-The arrows move by 24 hours and **Latest** returns to the current hour. Hover over the chart for details. **Export CSV** saves the selected report across all available hours. Each quota reading belongs to its account. Single-model reports omit changes during hours shared by multiple models.
+The arrows move by 24 clock hours in **Overview**. In **Tokens / 1 pp**, each page contains up to 24 active hours, ordered from oldest to newest. Idle periods and quota-only readings do not occupy columns. **Latest** returns to the newest page.
+
+- **Rates only** keeps hours with a measurable positive quota change. With this filter off, a dash marks active hours with a flat reading or insufficient samples. A dash does not mean zero tokens per point.
+- Pooled cards use every eligible hour between the first and last displayed hours, including flat readings. The three-hour column always uses consecutive clock hours.
+- Purple lines mark account resets, including resets that occur between displayed hours. A tilde marks an approximate time. Hover for details or click a marker to open **Reset history**. When several resets fall in one gap, the marker opens the most recent one. Use the arrows to inspect earlier resets.
+
+**Export CSV** saves the selected report across all available hours. Each quota reading belongs to its account. Single-model reports omit changes during hours shared by multiple models.
 
 ## Compare resets
 
-**Resets** compares total local activity and quota consumed per million tokens across equal intervals. The arrows switch between resets for the selected provider and window. The cards also show eligible hours and tokens per percentage point, from before to after. The comparison uses all models. The chart covers up to 24 hours on either side of a weekly reset and up to five hours for a five-hour reset. The table and CSV also include shorter and longer intervals as records permit.
+**Reset history** compares total local activity and quota consumed per million tokens across equal intervals. The arrows switch between resets for the selected provider and window. The cards also show eligible hours and tokens per percentage point, from before to after. The comparison uses all models. The chart covers up to 24 hours on either side of a weekly reset and up to five hours for a five-hour reset. The table and CSV also include shorter and longer intervals as records permit.
 
 - A scheduled reset uses the prior deadline when it falls between two samples and a new deadline appears. A lower reading with a changed schedule before that deadline is marked **First observed**. The exact reset time and cause are unknown.
 - Each side uses the same number of completed clock hours. A partial reset hour is skipped. Adjacent resets limit the available span.
@@ -112,7 +118,7 @@ The local cache lives under `~/Library/Caches/io.github.token-usage-shitting-det
 ## Development
 
 ```sh
-make test     # Python 3, temporary synthetic logs and a real file-change test
+make test     # Native chart checks, synthetic logs and a real file-change test (Python 3)
 make preview  # Render screenshots using deterministic example data
 make clean    # Remove local build artifacts
 ```

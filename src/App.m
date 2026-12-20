@@ -4,6 +4,13 @@
 @interface Controller : NSObject <NSApplicationDelegate>
 @property NSWindow *window;
 @property Dashboard *view;
+@property NSView *root;
+@property NSVisualEffectView *glass;
+@property Sidebar *sidebar;
+@property HeaderBar *header;
+@property NSScrollView *scroll;
+@property Control *collapse, *filter;
+@property BOOL compact;
 @property Control *next, *back, *latest, *exportButton;
 @property BOOL busy, pending;
 @property Control *picker, *windowPicker;
@@ -31,7 +38,16 @@
     _view.data = _reports ? (resets ? _view.account : (_reports[_model] ?: NSData.data)) : nil;
     _view.snapshot = _summary;
     _picker.hidden = models || resets;
+    _filter.hidden = _view.mode != RateMode;
+    _filter.primary = _view.ratesOnly;
+    _filter.image =
+        [NSImage imageWithSystemSymbolName:_view.ratesOnly ? @"checkmark.square.fill" : @"square"
+                  accessibilityDescription:nil];
+    _filter.state = _view.ratesOnly ? NSControlStateValueOn : NSControlStateValueOff;
+    _filter.needsDisplay = YES;
     _windowPicker.hidden = models || _view.source == GeminiCLI;
+    _back.hidden = _next.hidden = _latest.hidden = models;
+    _windowPicker.frame = NSMakeRect(resets ? 810 : 545, 79, 108, 37);
     _windowPicker.enabled = _view.five || _view.stats.shortTerm.seen > 0;
     _windowPicker.toolTip = _windowPicker.enabled ? @"Switch between weekly and 5-hour quota"
                                                   : @"No 5-hour readings in the available logs";
@@ -48,20 +64,25 @@
         b.needsDisplay = YES;
     }
     for (Control *b in _providers) {
-        b.primary = b.tag == (_view.source == GeminiCLI ? Gemini : _view.source);
+        b.primary = !models && b.tag == (_view.source == GeminiCLI ? Gemini : _view.source);
         b.needsDisplay = YES;
     }
     NSInteger n = boundaries(_view.account).length / sizeof(Boundary);
     _view.resetIndex = MIN(_view.resetIndex, MAX(0, (int)n - 1));
     [_view update];
     const Hour *a = _view.data.bytes;
-    _next.enabled = _latest.enabled = !models && (resets ? _view.resetIndex > 0 : _view.offset > 0);
-    _back.enabled = !models && (resets ? _view.resetIndex + 1 < n
-                                       : _view.data.length &&
-                                             a[0].hour < _view.now / 3600 + 1 - 24 * (_view.offset + 1));
-    _next.toolTip = resets ? @"More recent reset" : @"Next 24 hours";
-    _back.toolTip = resets ? @"Earlier reset" : @"Previous 24 hours";
-    _latest.toolTip = resets ? @"Latest reset" : @"Latest 24 hours";
+    BOOL active = _view.mode == RateMode;
+    _next.enabled = _latest.enabled = !models && (resets   ? _view.resetIndex > 0
+                                                  : active ? _view.activeOffset > 0
+                                                           : _view.offset > 0);
+    _back.enabled = !models && (resets   ? _view.resetIndex + 1 < n
+                                : active ? _view.activeOffset + 1 < _view.activePages
+                                         : _view.data.length &&
+                                               a[0].hour < _view.now / 3600 + 1 - 24 * (_view.offset + 1));
+    _next.toolTip = resets ? @"More recent reset" : active ? @"Next 24 active hours" : @"Next 24 hours";
+    _back.toolTip = resets ? @"Earlier reset" : active ? @"Previous 24 active hours" : @"Previous 24 hours";
+    _latest.toolTip = resets ? @"Latest reset" : active ? @"Latest 24 active hours" : @"Latest 24 hours";
+    _header.needsDisplay = _sidebar.needsDisplay = YES;
     _exportButton.enabled = models   ? [_summary[@"daily"] count] > 0
                             : resets ? n > 0
                                      : _view.data.length > 0;
@@ -75,15 +96,17 @@
     [_view scrollPoint:NSZeroPoint];
 }
 - (void)selectSource:(Provider)source model:(NSString *)model {
+    if (![_model isEqual:model])
+        _view.activeOffset = 0;
     _model = model;
     if (_view.source != source) {
         _view.source = source;
-        _view.offset = _view.resetIndex = 0;
+        _view.offset = _view.resetIndex = _view.activeOffset = 0;
         _view.five = NO;
         _reports = nil;
         _view.stats = (ScanStats){0};
         _view.failed = NO;
-        if (source == GeminiCLI || source == Gemini || _view.mode == ModelsMode)
+        if (source == GeminiCLI || _view.mode == ModelsMode)
             _view.mode = UsageMode;
         setWatchSource(source);
         [self refresh];
@@ -96,15 +119,23 @@
     [self selectSource:b.tag model:@""];
     [_view scrollPoint:NSZeroPoint];
 }
+- (void)toggleFilter:(id)sender {
+    _view.ratesOnly = !_view.ratesOnly;
+    _view.activeOffset = 0;
+    [self layout];
+    [_view scrollPoint:NSZeroPoint];
+}
 - (void)toggleWindow:(id)sender {
     _view.five = !_view.five;
     _view.resetIndex = 0;
+    [_view scrollPoint:NSZeroPoint];
     _reports = nil;
     [self refresh];
     [self layout];
 }
 - (void)choose:(NSMenuItem *)item {
     [self selectSource:item.tag model:item.representedObject];
+    [_view scrollPoint:NSZeroPoint];
 }
 - (void)showPicker:(NSButton *)sender {
     NSMenu *menu = [NSMenu new];
@@ -184,9 +215,12 @@
 - (void)move:(NSButton *)b {
     if (_view.mode == ResetMode)
         _view.resetIndex = b.tag ? MAX(0, _view.resetIndex + (int)b.tag) : 0;
+    else if (_view.mode == RateMode)
+        _view.activeOffset = b.tag ? MAX(0, _view.activeOffset + (int)b.tag) : 0;
     else
         _view.offset = b.tag ? MAX(0, _view.offset + (int)b.tag) : 0;
     [self layout];
+    [_view scrollPoint:NSZeroPoint];
 }
 - (void)save:(id)sender {
     if (!_exportButton.enabled)
@@ -215,61 +249,99 @@
 - (Control *)button:(NSString *)name
              symbol:(NSString *)symbol
                 tip:(NSString *)tip
-                  x:(int)x
-              width:(int)width
+               rect:(NSRect)rect
+               kind:(ButtonKind)kind
              action:(SEL)action
                 tag:(int)tag {
-    Control *b = [[Control alloc] initWithFrame:NSMakeRect(x, 15, width, 36)];
+    Control *b = [[Control alloc] initWithFrame:rect];
     b.title = name;
     b.target = self;
     b.action = action;
     b.tag = tag;
+    b.kind = kind;
     if (symbol)
         b.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:tip];
     b.bordered = NO;
     b.toolTip = tip;
     b.accessibilityLabel = tip;
-    [_view addSubview:b];
+    NSView *parent = kind == NavigationButton || kind == ProviderButton ? _sidebar : _header;
+    [parent addSubview:b];
     return b;
 }
 - (void)setup {
     _view = [[Dashboard alloc] initWithFrame:NSMakeRect(0, 0, Width, 744)];
+    _sidebar = [[Sidebar alloc] initWithFrame:NSMakeRect(0, 0, SidebarWidth, 800)];
+    _header = [[HeaderBar alloc] initWithFrame:NSMakeRect(SidebarWidth, 0, Width, HeaderHeight)];
+#ifdef PREVIEW
+    _sidebar.logo = [[NSImage alloc] initWithContentsOfFile:@"build/Icon.iconset/icon_128x128.png"];
+#else
+    _sidebar.logo = [NSImage imageNamed:@"DetectorLogo"];
+#endif
+    _sidebar.dashboard = _header.dashboard = _view;
     _back = [self button:@""
                   symbol:@"chevron.left"
                      tip:@"Previous"
-                       x:26
-                   width:31
+                    rect:NSMakeRect(29, 82, 32, 31)
+                    kind:PagerButton
                   action:@selector(move:)
                      tag:1];
-    _latest = [self button:@"Latest" symbol:nil tip:@"Latest" x:59 width:64 action:@selector(move:) tag:0];
+    _latest = [self button:@"Latest"
+                    symbol:nil
+                       tip:@"Latest"
+                      rect:NSMakeRect(62, 82, 62, 31)
+                      kind:PagerButton
+                    action:@selector(move:)
+                       tag:0];
     _next = [self button:@""
                   symbol:@"chevron.right"
                      tip:@"Next"
-                       x:125
-                   width:31
+                    rect:NSMakeRect(126, 82, 33, 31)
+                    kind:PagerButton
                   action:@selector(move:)
                      tag:-1];
-    for (Control *b in @[ _back, _latest, _next ]) {
-        NSRect f = b.frame;
-        f.origin.y = 119;
-        f.size.height = 30;
-        b.frame = f;
-    }
+    _collapse = [self button:@""
+                      symbol:@"sidebar.left"
+                         tip:@"Toggle sidebar"
+                        rect:NSMakeRect(19, 21, 38, 37)
+                        kind:SidebarButton
+                      action:@selector(toggleSidebar:)
+                         tag:0];
     [self button:@""
           symbol:@"arrow.clockwise"
              tip:@"Refresh usage"
-               x:743
-           width:38
+            rect:NSMakeRect(743, 21, 38, 37)
+            kind:ActionButton
           action:@selector(refresh)
              tag:0];
     _exportButton = [self button:@"Export CSV"
                           symbol:@"arrow.down.to.line"
                              tip:@"Export usage"
-                               x:788
-                           width:130
+                            rect:NSMakeRect(788, 21, 130, 37)
+                            kind:ActionButton
                           action:@selector(save:)
                              tag:0];
     _exportButton.primary = YES;
+    _filter = [self button:@"Rates only"
+                    symbol:@"square"
+                       tip:@"Show only active hours with a measurable change in quota"
+                      rect:NSMakeRect(606, 21, 126, 37)
+                      kind:FilterButton
+                    action:@selector(toggleFilter:)
+                       tag:0];
+    __weak Controller *weakController = self;
+    _view.openReset = ^(Count at) {
+        Controller *controller = weakController;
+        NSData *b = boundaries(controller.view.account);
+        const Boundary *points = b.bytes;
+        NSInteger n = b.length / sizeof(Boundary);
+        for (int i = 0; i < n; i++) {
+            if (points[i].at != at)
+                continue;
+            controller.view.resetIndex = (int)n - 1 - i;
+            [controller showTab:controller.tabs[ResetMode]];
+            break;
+        }
+    };
     _model = @"";
     _view.mode = UsageMode;
     NSMutableArray *tabs = [NSMutableArray array], *providers = [NSMutableArray array];
@@ -277,73 +349,123 @@
         Control *b = [self button:providerName(i)
                            symbol:nil
                               tip:providerName(i)
-                                x:0
-                            width:90
+                             rect:NSMakeRect(13, 355 + 44 * i, SidebarWidth - 26, 40)
+                             kind:ProviderButton
                            action:@selector(selectProvider:)
                               tag:i];
-        b.frame = NSMakeRect(380 + 91 * i, 17, 90, 32);
-        b.segment = YES;
         [providers addObject:b];
     }
     _providers = providers;
-    NSArray *titles = @[ @"Overview", @"Tokens / 1 pp", @"T3 models", @"Resets" ];
-    int x = 27;
-    for (NSNumber *n in @[ @0, @1, @3, @2 ]) {
-        int i = n.intValue, width = (int[]){77, 108, 88, 63}[i];
+    NSArray *titles = @[ @"Overview", @"Tokens / 1 pp", @"T3 models", @"Reset history" ];
+    NSArray *icons =
+        @[ @"square.grid.2x2", @"chart.bar", @"square.stack.3d.up", @"clock.arrow.circlepath" ];
+    for (int i = 0; i < 4; i++) {
+        int row = (int[]){0, 1, 3, 2}[i];
         Control *tab = [self button:titles[i]
-                             symbol:nil
+                             symbol:icons[i]
                                 tip:titles[i]
-                                  x:x
-                              width:width
+                               rect:NSMakeRect(13, 115 + 44 * row, SidebarWidth - 26, 40)
+                               kind:NavigationButton
                              action:@selector(showTab:)
                                 tag:i];
-        tab.frame = NSMakeRect(x, 66, width, 43);
-        tab.tab = YES;
-        x += width + 19;
         [tabs addObject:tab];
     }
-    _tabs = @[ tabs[0], tabs[1], tabs[3], tabs[2] ];
+    _tabs = tabs;
     _windowPicker = [self button:@""
                           symbol:@"arrow.left.arrow.right"
                              tip:@"Switch weekly and five-hour quota"
-                               x:0
-                           width:105
+                            rect:NSMakeRect(545, 79, 108, 37)
+                            kind:ActionButton
                           action:@selector(toggleWindow:)
                              tag:0];
-    _windowPicker.frame = NSMakeRect(545, 72, 105, 32);
     _picker = [self button:@""
-                    symbol:@"chevron.down"
+                    symbol:@"cube"
                        tip:@"Select model or Gemini source"
-                         x:0
-                     width:260
+                      rect:NSMakeRect(660, 79, 258, 37)
+                      kind:ModelButton
                     action:@selector(showPicker:)
                        tag:0];
-    _picker.frame = NSMakeRect(657, 72, 261, 32);
     [self layout];
+}
+- (void)positionPanels {
+    CGFloat width = _compact ? RailWidth : SidebarWidth;
+    CGFloat height = NSHeight(_root.bounds);
+    _glass.frame = _sidebar.frame = NSMakeRect(0, 0, width, height);
+    _header.frame = NSMakeRect(width, height - HeaderHeight, Width, HeaderHeight);
+    _scroll.frame = NSMakeRect(width, 0, Width, height - HeaderHeight);
+    _sidebar.needsDisplay = YES;
+}
+- (NSView *)workspace:(CGFloat)height {
+    CGFloat width = Width + (_compact ? RailWidth : SidebarWidth);
+    _root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+    _root.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _glass = [[NSVisualEffectView alloc] initWithFrame:_sidebar.frame];
+    _glass.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    _glass.material = NSVisualEffectMaterialSidebar;
+    _glass.state = NSVisualEffectStateFollowsWindowActiveState;
+    _sidebar.autoresizingMask = _glass.autoresizingMask = NSViewHeightSizable;
+    _header.autoresizingMask = NSViewMinYMargin;
+    _scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+    _scroll.hasVerticalScroller = YES;
+    _scroll.scrollerStyle = NSScrollerStyleOverlay;
+    _scroll.drawsBackground = YES;
+    _scroll.backgroundColor = Base;
+    _scroll.autoresizingMask = NSViewHeightSizable;
+    _scroll.automaticallyAdjustsContentInsets = NO;
+    [self positionPanels];
+    _scroll.documentView = _view;
+    for (NSView *part in @[ _glass, _sidebar, _header, _scroll ])
+        [_root addSubview:part];
+    [_view scrollPoint:NSZeroPoint];
+    return _root;
+}
+- (void)constrainWidth {
+    CGFloat width = Width + (_compact ? RailWidth : SidebarWidth);
+    _window.contentMinSize = NSMakeSize(Width + RailWidth, 510);
+    _window.contentMaxSize =
+        NSMakeSize(Width + SidebarWidth, HeaderHeight + TableY + 24 * RowHeight + 82 - BodyTop);
+    NSRect frame = _window.frame;
+    frame.size.width = width;
+    NSRect visible = _window.screen.visibleFrame;
+    if (NSWidth(visible) > 0)
+        frame.origin.x = MAX(NSMinX(visible), MIN(NSMaxX(visible) - width, NSMinX(frame)));
+    [_window setFrame:frame display:YES];
+    _window.contentMinSize = NSMakeSize(width, 510);
+    _window.contentMaxSize = NSMakeSize(width, _window.contentMaxSize.height);
+    [self positionPanels];
+}
+- (void)toggleSidebar:(id)sender {
+    _compact = !_compact;
+    [self constrainWidth];
+    [NSUserDefaults.standardUserDefaults setBool:_compact forKey:@"CompactSidebar"];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self setup];
-    CGFloat height = MIN(786, NSScreen.mainScreen.visibleFrame.size.height - 62);
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"ShowRates"]) {
+        _view.mode = RateMode;
+        _view.ratesOnly = [NSUserDefaults.standardUserDefaults boolForKey:@"RatesOnly"];
+    }
+    NSRect screen = NSScreen.mainScreen.visibleFrame;
+    CGFloat height = MIN(816, NSHeight(screen) - 32);
+    _compact = [NSUserDefaults.standardUserDefaults boolForKey:@"CompactSidebar"] ||
+               NSWidth(screen) < Width + SidebarWidth;
+    NSView *content = [self workspace:height];
     _window =
-        [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, Width, height)
+        [[NSWindow alloc] initWithContentRect:content.frame
                                     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                                              NSWindowStyleMaskFullSizeContentView
                                       backing:NSBackingStoreBuffered
                                         defer:NO];
-    _window.contentMinSize = NSMakeSize(Width, 420);
-    _window.contentMaxSize = NSMakeSize(Width, ToolbarHeight + TableY + 24 * RowHeight + 82);
     _window.titleVisibility = NSWindowTitleHidden;
     _window.titlebarAppearsTransparent = YES;
-    _window.backgroundColor = rgb(0xffffff);
+    _window.opaque = NO;
+    _window.backgroundColor = NSColor.clearColor;
     _window.releasedWhenClosed = NO;
     _window.title = product;
-    _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
-    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:_window.contentView.bounds];
-    scroll.hasVerticalScroller = YES;
-    scroll.scrollerStyle = NSScrollerStyleOverlay;
-    scroll.drawsBackground = NO;
-    scroll.documentView = _view;
-    _window.contentView = scroll;
+    _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _window.contentView = content;
+    [self constrainWidth];
     [self layout];
     [_view scrollPoint:NSZeroPoint];
     [_window center];
@@ -367,9 +489,12 @@ int main(int argc, char **argv) {
         NSApplication *app = NSApplication.sharedApplication;
         Controller *controller = [Controller new];
         app.delegate = controller;
+        app.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         NSMenu *bar = [NSMenu new], *menu = [NSMenu new];
         NSMenuItem *item = [bar addItemWithTitle:product action:nil keyEquivalent:@""];
         item.submenu = menu;
+        [menu addItemWithTitle:@"Toggle Sidebar" action:@selector(toggleSidebar:) keyEquivalent:@"\\"]
+            .target = controller;
         [menu addItemWithTitle:@"Refresh" action:@selector(refresh) keyEquivalent:@"r"].target = controller;
         [menu addItemWithTitle:@"Export CSV…" action:@selector(save:) keyEquivalent:@"s"].target =
             controller;

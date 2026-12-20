@@ -19,7 +19,7 @@ build/tusd: $(CORE) src/Usage.h src/Providers.h src/CLI.m | build
 build/Detector: $(CORE) $(GUI) $(HEADERS) | build
 	$(CC) $(FLAGS) -framework AppKit -framework CoreServices $(CORE) $(GUI) -o $@
 
-build/Icon.icns: tools/Icon.m src/Style.h | build
+build/Icon.icns: tools/Icon.m assets/detector.png | build
 	mkdir -p build/Icon.iconset
 	$(CC) $(FLAGS) -framework AppKit tools/Icon.m -o build/draw-icon
 	./build/draw-icon
@@ -29,6 +29,7 @@ app: build/Detector build/Icon.icns
 	mkdir -p "build/$(APP)/Contents/MacOS" "build/$(APP)/Contents/Resources"
 	cp build/Detector "build/$(APP)/Contents/MacOS/"
 	cp build/Icon.icns "build/$(APP)/Contents/Resources/"
+	cp build/Icon.iconset/icon_128x128.png "build/$(APP)/Contents/Resources/DetectorLogo.png"
 	cp src/Info.plist "build/$(APP)/Contents/"
 	codesign --force --sign - "build/$(APP)"
 
@@ -37,12 +38,16 @@ install: all
 	ditto "build/$(APP)" "$(APPDIR)/$(APP)"
 	install -m755 build/tusd "$(BINDIR)/tusd"
 
-preview: tools/Preview.m $(CORE) $(GUI) $(HEADERS) | build
+preview: build/Icon.icns tools/Preview.m $(CORE) $(GUI) $(HEADERS) | build
 	mkdir -p docs
 	$(CC) $(FLAGS) -framework AppKit -framework CoreServices $(CORE) src/Dashboard.m tools/Preview.m -o build/preview
 	./build/preview
 
-test: build/tusd
+build/check-hours: tests/ActivePage.m $(CORE) src/Usage.h src/Providers.h | build
+	$(CC) $(FLAGS) -framework Foundation -framework CoreServices $(CORE) tests/ActivePage.m -o $@
+
+test: build/tusd build/check-hours
+	./build/check-hours
 	python3 tests/test.py
 
 clean:

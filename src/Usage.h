@@ -62,3 +62,13 @@ NSString *stamp(Count seconds, NSString *format);
 NSString *csv(NSData *data, BOOL five);
 void startWatching(dispatch_block_t onChange);
 NSData *logSnapshot(Provider source);
+
+// A page of hours with actual token activity. Quota-only rows can still supply reset markers.
+typedef struct {
+    Hour rows[24];
+    double rolling[24];
+    Boundary markers[24];
+    int resetCounts[24];
+    int count, page, pages;
+} ActivePage;
+ActivePage activePage(NSData *data, NSData *account, int page, BOOL ratesOnly);
