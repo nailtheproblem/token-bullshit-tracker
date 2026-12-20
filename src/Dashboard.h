@@ -12,6 +12,8 @@ enum {
     RowHeight = 38
 };
 typedef NS_ENUM(NSInteger, ScreenMode) { UsageMode, RateMode, ModelsMode, ResetMode, CurveMode };
+// The UI groups Codex usage under ChatGPT. Cache and export names stay stable.
+NSString *providerTitle(Provider source);
 @interface Dashboard : NSView
 @property NSData *data;
 @property int offset;

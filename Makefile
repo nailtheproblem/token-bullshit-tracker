@@ -25,11 +25,12 @@ build/Icon.icns: tools/Icon.m assets/detector.png | build
 	./build/draw-icon
 	iconutil -c icns build/Icon.iconset -o $@
 
-app: build/Detector build/Icon.icns
+app: build/Detector build/Icon.icns assets/OpenAI-Blossom-White.svg
 	mkdir -p "build/$(APP)/Contents/MacOS" "build/$(APP)/Contents/Resources"
 	cp build/Detector "build/$(APP)/Contents/MacOS/"
 	cp build/Icon.icns "build/$(APP)/Contents/Resources/"
 	cp build/Icon.iconset/icon_128x128.png "build/$(APP)/Contents/Resources/DetectorLogo.png"
+	cp assets/OpenAI-Blossom-White.svg "build/$(APP)/Contents/Resources/"
 	cp src/Info.plist "build/$(APP)/Contents/"
 	codesign --force --sign - "build/$(APP)"
 
@@ -38,7 +39,7 @@ install: all
 	ditto "build/$(APP)" "$(APPDIR)/$(APP)"
 	install -m755 build/tusd "$(BINDIR)/tusd"
 
-preview: build/Icon.icns tools/Preview.m $(CORE) $(GUI) $(HEADERS) | build
+preview: build/Icon.icns assets/OpenAI-Blossom-White.svg tools/Preview.m $(CORE) $(GUI) $(HEADERS) | build
 	mkdir -p docs
 	$(CC) $(FLAGS) -framework AppKit -framework CoreServices $(CORE) src/Dashboard.m tools/Preview.m -o build/preview
 	./build/preview

@@ -6,6 +6,8 @@ int main(void) {
         [NSApplication sharedApplication];
         Controller *c = [Controller new];
         [c setup];
+        if (!c.providers[Codex].image.isValid || ![c.providers[Codex].title isEqual:@"ChatGPT"])
+            return 1;
         NSView *root = [c workspace:829];
         NSRect frame = root.frame;
         NSWindow *w = [[NSWindow alloc] initWithContentRect:frame

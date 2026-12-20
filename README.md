@@ -19,11 +19,11 @@ The build signs the app locally. Installation writes the app to `~/Applications`
 
 ## Compare hourly usage
 
-**Overview** opens on Codex. Switch providers in the sidebar. Use the sidebar button or Command + \ for an icon-only layout. The sidebar respects the macOS Reduce Transparency setting. The quota control switches between the weekly and five-hour windows when records exist. The model menu filters tokens within the selected source.
+**Overview** opens on **ChatGPT**. This provider shows Codex sessions and quota readings. Regular ChatGPT conversations are outside its scope. Switch providers in the sidebar. Use the sidebar button or Command + \ for an icon-only layout. The sidebar respects the macOS Reduce Transparency setting. The quota control switches between the weekly and five-hour windows when records exist. The model menu filters tokens within the selected source.
 
 | Source | Token records | Quota readings |
 | --- | --- | --- |
-| Codex | Local Codex sessions and archives | Weekly and five-hour windows when present in the logs |
+| ChatGPT | Local Codex sessions and archives | Weekly and five-hour windows when present in the logs |
 | Claude | Recent Claude Code assistant messages, including cache writes | Claude Agent SDK limit events saved by T3 Code |
 | Gemini | Gemini generations in the T3 Antigravity cache | The installed Antigravity CLI's Gemini group |
 | Gemini CLI | Local session files under the Gemini menu | Token counts only, isolated from Antigravity |
@@ -74,7 +74,7 @@ Hourly comparisons skip the open clock hour and hours containing a reset. Flat r
 
 ### Codex reset sources
 
-When Codex is selected, the app can read the available reset balance through the installed, signed-in Codex CLI. It requests only `account/rateLimits/read` after initialization. The app checks about every 15 minutes and on a changed deadline. The terminal watcher checks on refresh. No reset is redeemed.
+When **ChatGPT** is selected, the app can read the available reset balance through the installed, signed-in Codex CLI. It requests only `account/rateLimits/read` after initialization. The app checks about every 15 minutes and on a changed deadline. The terminal watcher checks on refresh. No reset is redeemed.
 
 | Label | Evidence |
 | --- | --- |
@@ -165,3 +165,5 @@ make clean    # Remove local build artifacts
 To uninstall, quit the app and any terminal watcher, then remove the installed app, CLI and cache paths above. The original Codex logs are independent.
 
 [MIT license](LICENSE)
+
+The [OpenAI Blossom](https://openai.com/brand/) belongs to OpenAI and identifies the ChatGPT provider. This independent project is unaffiliated with OpenAI.

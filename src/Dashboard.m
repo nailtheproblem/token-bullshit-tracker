@@ -96,9 +96,18 @@ static void meter(CGFloat x, CGFloat y, CGFloat w, double percentage) {
         rounded(NSMakeRect(x, y, MAX(2, w * MIN(100, percentage) / 100.), 5), 2.5,
                 percentage >= 90 ? Amber : Blue, nil);
 }
-static void providerIcon(Provider p, CGFloat x, CGFloat y) {
+NSString *providerTitle(Provider source) {
+    return source == Codex ? @"ChatGPT" : providerName(source);
+}
+static void providerIcon(Provider p, NSImage *image, CGFloat x, CGFloat y) {
     if (p == Codex) {
-        glyph(@"terminal", x, y, 16, Ink);
+        // The mark occupies the central half of the supplied SVG.
+        [image drawInRect:NSMakeRect(x - 20, y - 20, 40, 40)
+                  fromRect:NSZeroRect
+                 operation:NSCompositingOperationSourceOver
+                  fraction:1
+            respectFlipped:YES
+                     hints:nil];
     } else if (p == Claude) {
         [NSGraphicsContext saveGraphicsState];
         CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
@@ -178,7 +187,7 @@ static void providerIcon(Provider p, CGFloat x, CGFloat y) {
         if (nav)
             symbol(self.image, NSMakePoint(x, h / 2), 15.5, fg);
         else
-            providerIcon(self.tag, x, h / 2);
+            providerIcon(self.tag, self.image, x, h / 2);
         if (!compact) {
             label(self.title, 44, (h - 18) / 2, w - 52, 14, fg, _primary, NO);
             if (!nav && _primary)
@@ -317,7 +326,7 @@ static void providerIcon(Provider p, CGFloat x, CGFloat y) {
         @[ @"Overview", @"Tokens / 1 pp", @"T3 models", @"Reset history", @"Quota analysis" ][d.mode];
     CGFloat x = 87;
     if (!models) {
-        NSString *provider = providerName(d.source);
+        NSString *provider = providerTitle(d.source);
         CGFloat width =
             ceil([provider sizeWithAttributes:@{
                      NSFontAttributeName : [NSFont systemFontOfSize:21 weight:NSFontWeightSemibold]
@@ -867,7 +876,9 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
         double share = (double)n / totalTokens;
         NSString *provider = row[@"provider"];
         NSString *name =
-            @{@"claude" : @"Claude Code", @"codex" : @"Codex", @"antigravity" : @"Antigravity"}[provider]
+            @{@"claude" : @"Claude Code",
+              @"codex" : providerTitle(Codex),
+              @"antigravity" : @"Antigravity"}[provider]
                 ?: provider;
         NSColor *color = [provider isEqual:@"claude"]  ? Amber
                          : [provider isEqual:@"codex"] ? Accent

@@ -218,7 +218,7 @@
         Provider provider = choice.integerValue;
         if (menu.numberOfItems)
             [menu addItem:NSMenuItem.separatorItem];
-        NSString *name = provider == Gemini ? @"Antigravity" : providerName(provider);
+        NSString *name = provider == Gemini ? @"Antigravity" : providerTitle(provider);
         if (@available(macOS 14.0, *))
             [menu addItem:[NSMenuItem sectionHeaderWithTitle:name]];
         else
@@ -464,13 +464,22 @@
     _view.mode = UsageMode;
     NSMutableArray *tabs = [NSMutableArray array], *providers = [NSMutableArray array];
     for (int i = 0; i < 3; i++) {
-        Control *b = [self button:providerName(i)
+        Control *b = [self button:providerTitle(i)
                            symbol:nil
-                              tip:providerName(i)
+                              tip:providerTitle(i)
                              rect:NSMakeRect(13, 370 + 42 * i, SidebarWidth - 26, 40)
                              kind:ProviderButton
                            action:@selector(selectProvider:)
                               tag:i];
+        if (i == Codex) {
+#ifdef PREVIEW
+            NSString *path = @"assets/OpenAI-Blossom-White.svg";
+#else
+            NSString *path = [NSBundle.mainBundle pathForResource:@"OpenAI-Blossom-White" ofType:@"svg"];
+#endif
+            b.image = [[NSImage alloc] initWithContentsOfFile:path];
+            b.toolTip = @"ChatGPT · Codex usage and limits";
+        }
         [providers addObject:b];
     }
     _providers = providers;
