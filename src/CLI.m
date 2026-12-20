@@ -53,7 +53,8 @@ static int report(BOOL watch) {
             if (reading.seen)
                 printf("%s quota  %.2f%% used    Sampled %s KST\n", five ? "5-hour" : "Weekly",
                        reading.used, stamp(reading.seen, @"MMM dd HH:mm").UTF8String);
-            printf("Hour (KST)        Total tokens   Cached input       Output   Quota used     Delta    "
+            printf("Hour (KST)        Total tokens        Matched   Cached input       Output   Quota used "
+                   "    Delta    "
                    "pp / 1M   Tokens / 1 pp    3h pooled\n");
             const Hour *a = d.bytes;
             int n = (int)(d.length / sizeof(Hour));
@@ -63,12 +64,13 @@ static int report(BOOL watch) {
                 Hour r = a[i];
                 NSString *used =
                     r.first < 0 ? @"-" : [NSString stringWithFormat:@"%g -> %g%%", r.first, r.last];
-                printf("%s  %14lld %14lld %12lld %13s ", stamp(r.hour * 3600, @"MMM dd HH:mm").UTF8String,
-                       r.total, r.cached, r.output, used.UTF8String);
+                printf("%s  %14lld %14lld %14lld %12lld %13s ",
+                       stamp(r.hour * 3600, @"MMM dd HH:mm").UTF8String, r.total, matched(r), r.cached,
+                       r.output, used.UTF8String);
                 if (valid(r)) {
                     printf("%5g pp", r.last - r.first);
-                    if (r.total)
-                        printf("  %8.4f", (r.last - r.first) * 1e6 / r.total);
+                    if (matched(r))
+                        printf("  %8.4f", (r.last - r.first) * 1e6 / matched(r));
                     else
                         printf("         -");
                 } else

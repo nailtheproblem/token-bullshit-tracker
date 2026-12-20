@@ -337,8 +337,88 @@ static void observeStep(StepTracker *s, Event e, BOOL changed, NSMutableData *st
     s->total = 0;
     s->high = e.percent;
 }
+// Collapse events sharing a millisecond before assigning the right-closed interval (start, end].
+// Raw hourly totals remain available even for tokens outside a comparable interval.
+typedef struct {
+    Event previous, batch;
+    Count prefix, prefixCached, prefixOutput;
+    BOOL conflict, broken;
+    Count firstPending;
+    StepTracker tracker;
+} Alignment;
+
+static void closeBatch(Alignment *state, Hour *r, NSMutableData *steps) {
+    Event e = state->batch, prev = state->previous;
+    BOOL changed = prev.ms && e.reset && prev.reset && llabs(e.reset - prev.reset) > 90;
+    BOOL scheduled = changed && prev.reset >= prev.ms / 1000 && prev.reset <= e.ms / 1000;
+    BOOL bad = state->conflict;
+    if (bad)
+        r->flags |= Conflict;
+    if (steps) {
+        if (bad || state->broken || (e.percent >= 0 && (!e.reset || e.reset <= e.ms / 1000)))
+            state->tracker = (StepTracker){0};
+        else
+            observeStep(&state->tracker, e, changed, steps);
+    }
+    if (e.percent < 0) {
+        if (e.total > 0 && !state->firstPending)
+            state->firstPending = e.ms;
+        return;
+    }
+    BOOL gap = !prev.ms || e.ms - prev.ms > 1800000;
+    BOOL newHour = r->first < 0;
+    if (newHour) {
+        BOOL fresh = gap || state->broken ||
+                     (state->firstPending && state->firstPending / 3600000 < r->hour) || changed;
+        if (fresh) {
+            r->flags |= Partial | Single;
+            if (prev.ms)
+                r->flags |= Interrupted;
+            state->prefix = r->total;
+            state->prefixCached = r->cached;
+            state->prefixOutput = r->output;
+        } else {
+            state->prefix = state->prefixCached = state->prefixOutput = 0;
+        }
+        r->first = fresh ? e.percent : prev.percent;
+        r->startMS = fresh ? e.ms : prev.ms;
+    } else {
+        r->flags &= ~Single;
+        if (gap)
+            r->flags |= Gap;
+    }
+    if (changed) {
+        if (scheduled || e.percent < prev.percent) {
+            if (r->boundary)
+                r->flags |= Conflict;
+            r->boundary = scheduled ? prev.reset : e.ms / 1000;
+            r->estimated = !scheduled;
+            r->priorDeadline = prev.reset;
+            r->priorSeen = prev.ms / 1000;
+            r->nextDeadline = e.reset;
+            r->origin = scheduled ? OriginScheduled : OriginUnknown;
+        }
+        if (!(newHour && scheduled && prev.reset <= r->hour * 3600))
+            r->flags |= Reset;
+    }
+    if (e.percent < r->last || e.percent < r->first)
+        r->flags |= Reversal;
+    if (!e.reset || e.reset <= e.ms / 1000)
+        r->flags |= Deadline;
+    r->last = e.percent;
+    r->endMS = e.ms;
+    r->seen = e.ms / 1000;
+    r->reset = e.reset;
+    r->prefix = state->prefix;
+    r->unpaired = state->prefix;
+    r->unpairedCached = state->prefixCached;
+    r->unpairedOutput = state->prefixOutput;
+    state->previous = e;
+    state->firstPending = 0;
+    state->broken = bad || !e.reset || e.reset <= e.ms / 1000;
+}
 Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
-    StepTracker tracker = {0};
+    Alignment state = {0};
     NSMutableData *measurements = steps ? [NSMutableData data] : nil;
     *stats = (ScanStats){0};
     BOOL claude = source == Claude;
@@ -368,7 +448,7 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
     NSMutableDictionary<NSString *, NSMutableData *> *models = [NSMutableDictionary dictionary];
     NSMutableSet *seen = claude ? [NSMutableSet set] : nil;
     Count cutoff = time(NULL) / 3600 - 167;
-    Event prev = {0};
+
     Hour *r = NULL;
     for (size_t i = 0; i < count; i++) {
         Event e = events[i];
@@ -384,9 +464,9 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
                    e.cumulative == events[i - 1].cumulative &&
                    !strncmp(e.model, events[i - 1].model, sizeof e.model))
             continue;
-        if (e.percent >= 0)
+        if (e.percent >= 0 && e.percent <= 100)
             stats->weekly = (Reading){e.ms / 1000, e.reset, e.percent};
-        if (e.shortPercent >= 0)
+        if (e.shortPercent >= 0 && e.shortPercent <= 100)
             stats->shortTerm = (Reading){e.ms / 1000, e.shortReset, e.shortPercent};
         if (five) {
             e.percent = e.shortPercent;
@@ -394,9 +474,28 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
         }
         if (!e.total && e.percent < 0)
             continue;
-        BOOL changed = prev.ms && e.reset && prev.reset && llabs(e.reset - prev.reset) > 90;
-        if (steps)
-            observeStep(&tracker, e, changed, measurements);
+        if (state.batch.ms != e.ms) {
+            if (state.batch.ms)
+                closeBatch(&state, r, measurements);
+            state.batch = (Event){.ms = e.ms, .percent = -1};
+            state.conflict = NO;
+        }
+        if (e.percent > 100 || !isfinite(e.percent)) {
+            state.conflict = YES;
+            e.percent = -1;
+        }
+        if (e.percent >= 0) {
+            if (state.batch.percent >= 0 &&
+                (state.batch.percent != e.percent || llabs(state.batch.reset - e.reset) > 90))
+                state.conflict = YES;
+            // Deterministic even if the log enumeration order changes.
+            if (state.batch.percent < e.percent ||
+                (state.batch.percent == e.percent && state.batch.reset < e.reset)) {
+                state.batch.percent = e.percent;
+                state.batch.reset = e.reset;
+            }
+        }
+        state.batch.total += e.total;
         Count hour = e.ms / 3600000;
         if (!r || hour != r->hour) {
             Hour next = {.hour = hour, .first = -1, .last = -1};
@@ -404,6 +503,14 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
             r = (Hour *)((char *)rows.mutableBytes + rows.length - sizeof next);
         }
         addTokens(r, &e);
+        r->unpaired += e.total;
+        r->unpairedCached += e.cached;
+        r->unpairedOutput += e.output;
+        if (e.total < 0 || e.cached < 0 || e.input < 0 || e.output < 0 ||
+            e.cached + e.input + e.output != e.total) {
+            r->flags |= InvalidTokens;
+            state.conflict = YES;
+        }
         if (e.total > 0)
             @autoreleasepool {
                 NSString *model = [[NSString alloc] initWithBytes:e.model
@@ -421,45 +528,9 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
                 }
                 addTokens(last, &e);
             }
-        if (e.percent < 0)
-            continue;
-        BOOL gap = !prev.ms || e.ms - prev.ms > 1800000;
-        BOOL newHour = r->first < 0;
-        if (!newHour && e.ms != prev.ms)
-            r->flags &= ~Single;
-        if (newHour && gap && prev.ms && e.percent != prev.percent)
-            r->flags |= Interrupted;
-        if (r->first < 0) {
-            r->first = gap ? e.percent : prev.percent;
-            if (gap)
-                r->flags |= Partial | Single;
-        }
-        if (changed) {
-            BOOL scheduled = prev.reset >= prev.ms / 1000 && prev.reset <= e.ms / 1000;
-            if (scheduled || e.percent < prev.percent) {
-                r->boundary = scheduled ? prev.reset : e.ms / 1000;
-                r->estimated = !scheduled;
-                r->priorDeadline = prev.reset;
-                r->priorSeen = prev.ms / 1000;
-                r->nextDeadline = e.reset;
-                r->origin = scheduled ? OriginScheduled : OriginUnknown;
-            }
-            // A reset well before this hour does not invalidate subsequent
-            // within-hour changes. The first fresh reading becomes the baseline.
-            if (newHour && scheduled && prev.reset <= hour * 3600) {
-                r->flags |= Partial | Single;
-                r->first = e.percent;
-            } else
-                r->flags |= Reset;
-        } else if (gap && !newHour && prev.ms && e.percent != prev.percent)
-            r->flags |= Gap;
-        else if (!gap && prev.ms && e.percent < prev.percent)
-            r->flags |= Reversal;
-        r->last = e.percent;
-        r->seen = e.ms / 1000;
-        r->reset = e.reset;
-        prev = e;
     }
+    if (state.batch.ms)
+        closeBatch(&state, r, measurements);
     stats->files += files;
     stats->errors += errors;
     stats->bytes += bytes;
@@ -485,23 +556,45 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
     return [models copy];
 }
 BOOL valid(Hour r) {
-    return r.first >= 0 && r.last >= r.first && !(r.flags & (Gap | Reset | Mixed | Single));
+    return r.first >= 0 && r.first < 100 && r.last >= r.first && r.last <= 100 &&
+           !(r.flags & (Gap | Reset | Mixed | Single | Conflict | Deadline | InvalidTokens));
+}
+Count matched(Hour r) {
+    return valid(r) && r.total > r.unpaired ? r.total - r.unpaired : 0;
 }
 double perPoint(Hour r) {
-    return valid(r) && r.total > 0 && r.last > r.first ? r.total / (r.last - r.first) : NAN;
+    return matched(r) && r.last > r.first ? matched(r) / (r.last - r.first) : NAN;
 }
 Pool poolHours(NSData *data, Count start, Count end) {
     Pool pool = {0};
     const Hour *rows = data.bytes;
     for (NSUInteger i = 0; i < data.length / sizeof(Hour); i++) {
         Hour r = rows[i];
-        if (r.hour < start || r.hour >= end || !valid(r) || r.total <= 0)
+        if (r.hour < start || r.hour >= end || !matched(r))
             continue;
-        pool.tokens += r.total;
+        if (!r.startMS || r.startMS != pool.endMS)
+            pool.runs++;
+        pool.endMS = r.endMS;
+        pool.tokens += matched(r);
         pool.points += r.last - r.first;
         pool.hours++;
     }
     return pool;
+}
+// Conditional envelope for the same included observations under +/-0.5 pp per reading.
+// Shared endpoints cancel within contiguous runs. No sampling distribution is assumed.
+Range roundingScenario(Pool a, Pool b) {
+    if (!a.tokens || !b.tokens || a.points <= 0 || b.points <= 0)
+        return (Range){NAN, NAN};
+    // Eliminate floating-point noise when the nominal lower denominator is zero.
+    if (fabs(a.points - a.runs) < 1e-9)
+        a.points = a.runs;
+    if (fabs(b.points - b.runs) < 1e-9)
+        b.points = b.runs;
+    double scale = (double)a.tokens / b.tokens;
+    double low = scale * fmax(0, b.points - b.runs) / (a.points + a.runs);
+    double high = a.points > a.runs ? scale * (b.points + b.runs) / (a.points - a.runs) : INFINITY;
+    return (Range){100 * (low - 1), 100 * (high - 1)};
 }
 double pooledRate(Pool pool) {
     return pool.points > 0 ? pool.tokens / pool.points : NAN;
@@ -514,10 +607,10 @@ double rollingRate(const Hour *rows, NSUInteger i) {
         Hour r = rows[j];
         if (j > i - 2 && (r.boundary || (r.flags & Interrupted)))
             return NAN;
-        if (r.hour != rows[i].hour - (Count)(i - j) || !valid(r) || r.total <= 0)
+        if (r.hour != rows[i].hour - (Count)(i - j) || !matched(r))
             return NAN;
         points += r.last - r.first;
-        tokens += r.total;
+        tokens += matched(r);
     }
     return points > 0 ? tokens / points : NAN;
 }
@@ -532,8 +625,10 @@ NSString *stamp(Count seconds, NSString *format) {
     return [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:seconds]];
 }
 NSString *csv(NSData *data, BOOL five) {
-    NSMutableString *s = [@"KST,total,cached,uncached_input,output,T3,weekly_start,weekly_end,change_pp,pp_"
-                          @"per_million,flags,tokens_per_pp,tokens_per_pp_3h\n" mutableCopy];
+    NSMutableString *s =
+        [@"KST,total,cached,uncached_input,output,T3,weekly_start,weekly_end,change_pp,pp_"
+         @"per_million,flags,tokens_per_pp,tokens_per_pp_3h,matched_tokens,matched_cached,matched_output,"
+         @"start_ms,end_ms,boundary_s,flags_mask,hour_utc,unpaired,prefix\n" mutableCopy];
     if (five)
         [s replaceOccurrencesOfString:@"weekly_"
                            withString:@"five_hour_"
@@ -545,26 +640,33 @@ NSString *csv(NSData *data, BOOL five) {
         [s appendFormat:@"%@,%lld,%lld,%lld,%lld,%lld,", stamp(r.hour * 3600, @"yyyy-MM-dd HH:mm"), r.total,
                         r.cached, r.input, r.output, r.t3];
         if (r.first >= 0)
-            [s appendFormat:@"%g,%g", r.first, r.last];
+            [s appendFormat:@"%.10g,%.10g", r.first, r.last];
         else
             [s appendString:@","];
         [s appendString:@","];
         if (valid(r))
-            [s appendFormat:@"%g", r.last - r.first];
+            [s appendFormat:@"%.10g", r.last - r.first];
         [s appendString:@","];
-        if (valid(r) && r.total)
-            [s appendFormat:@"%.5f", (r.last - r.first) * 1e6 / r.total];
-        [s appendFormat:@",%@%@%@%@%@%@,", r.flags & Partial ? @"partial " : @"",
+        if (matched(r))
+            [s appendFormat:@"%.5f", (r.last - r.first) * 1e6 / matched(r)];
+        [s appendFormat:@",%@%@%@%@%@%@%@%@%@%@,", r.flags & Partial ? @"partial " : @"",
                         r.flags & Gap ? @"gap " : @"", r.flags & Reset ? @"reset " : @"",
-                        r.flags & Reversal ? @"reversal" : @"", r.flags & Mixed ? @"mixed" : @"",
-                        r.flags & Single ? @"single" : @""];
+                        r.flags & Reversal ? @"reversal " : @"", r.flags & Mixed ? @"mixed " : @"",
+                        r.flags & Single ? @"single " : @"", r.flags & Conflict ? @"conflict " : @"",
+                        r.flags & Deadline ? @"deadline " : @"",
+                        r.flags & InvalidTokens ? @"invalid " : @"",
+                        r.flags & Interrupted ? @"interrupted" : @""];
+        // Flags are also exported numerically for independent reconstruction.
         double rate = perPoint(r), rolling = rollingRate(a, i);
         if (isfinite(rate))
             [s appendFormat:@"%lld", llround(rate)];
         [s appendString:@","];
         if (isfinite(rolling))
             [s appendFormat:@"%lld", llround(rolling)];
-        [s appendString:@"\n"];
+        Count amount = matched(r);
+        [s appendFormat:@",%lld,%lld,%lld,%lld,%lld,%lld,%d,%lld,%lld,%lld\n", amount,
+                        amount ? r.cached - r.unpairedCached : 0, amount ? r.output - r.unpairedOutput : 0,
+                        r.startMS, r.endMS, r.boundary, r.flags, r.hour, r.unpaired, r.prefix];
     }
     return s;
 }

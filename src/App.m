@@ -311,12 +311,14 @@
     NSSavePanel *p = [NSSavePanel savePanel];
     BOOL models = _view.mode == ModelsMode, resets = _view.mode == ResetMode,
          curve = _view.mode == CurveMode;
-    if (curve && _view.steps.length && ![sender isKindOfClass:NSMenuItem.class]) {
+    if (curve && ![sender isKindOfClass:NSMenuItem.class]) {
         NSMenu *menu = [NSMenu new];
-        for (NSString *name in @[ @"Usage bands", @"Observed 1 pp intervals" ]) {
+        for (NSString *name in @[ @"Usage bands", @"Observed 1 pp intervals", @"Hourly evidence" ]) {
             NSMenuItem *item = [menu addItemWithTitle:name action:@selector(save:) keyEquivalent:@""];
             item.target = self;
             item.tag = menu.numberOfItems;
+            if (item.tag == 2 && !_view.steps.length)
+                item.action = NULL;
         }
         [menu popUpMenuPositioningItem:nil
                             atLocation:NSMakePoint(0, NSHeight(_exportButton.bounds) + 3)
@@ -324,7 +326,9 @@
         return;
     }
     BOOL steps = curve && [sender isKindOfClass:NSMenuItem.class] && [sender tag] == 2;
-    NSString *contents = steps    ? stepCSV(_view.steps)
+    BOOL evidence = curve && [sender isKindOfClass:NSMenuItem.class] && [sender tag] == 3;
+    NSString *contents = evidence ? csv(_view.account, _view.five)
+                         : steps  ? stepCSV(_view.steps)
                          : curve  ? curveCSV(_view.cycles)
                          : models ? t3CSV(_view.snapshot)
                          : resets ? resetCSV(_view.account, _view.now)
@@ -333,7 +337,8 @@
                                  ? @"t3-models.csv"
                                  : [NSString stringWithFormat:@"%@-%@-%@.csv", providerName(_view.source),
                                                               _view.five ? @"5h" : @"weekly",
-                                                              steps    ? @"steps"
+                                                              evidence ? @"evidence"
+                                                              : steps  ? @"steps"
                                                               : resets ? @"resets"
                                                               : curve  ? @"curve"
                                                                        : @"usage"];

@@ -83,12 +83,14 @@ int main(void) {
                 };
             }
             if (i == 5) {
-                [w setContentSize:NSMakeSize(Width + SidebarWidth, 1380)];
+                [w setContentSize:NSMakeSize(Width + SidebarWidth, 1593)];
                 frame = root.bounds;
                 NSMutableData *cycle = [NSMutableData data];
                 for (int j = 0; j < 50; j++) {
                     Count n = (50 + (j / 5 * 11 % 15) + (j * 7 % 9) + (j >= 25 ? 7 : 0)) * 1000000LL;
                     Hour r = {.hour = end - 50 + j,
+                              .startMS = (end - 50 + j) * 3600000,
+                              .endMS = (end - 49 + j) * 3600000,
                               .total = n,
                               .cached = n * 96 / 100,
                               .output = n / 200,

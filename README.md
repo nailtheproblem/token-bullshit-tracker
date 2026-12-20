@@ -32,12 +32,12 @@ The build signs the app locally. Installation writes the app to `~/Applications`
 
 | Metric | Calculation |
 | --- | --- |
-| Tokens / 1 pp | Local tokens divided by the increase in the selected quota window. A flat reading has no hourly estimate. |
+| Tokens / 1 pp | Matched tokens divided by the increase in the selected quota window. A flat reading has no hourly estimate. |
 | 3h pooled | The sum of tokens divided by the sum of changes across three consecutive eligible hours ending with that row. Includes hours with a flat reading. |
 | Prior 7 days | The same ratio across eligible hours in the seven days immediately before the displayed block. |
 | vs. prior 7d | The percentage difference between the hourly estimate and that reference. The top panel compares the entire displayed block with the reference. |
 
-The totals include cached input. An eligible hour has local tokens and comparable quota samples. A zero denominator, gap with a change, reset, negative net change or missing quota produces a dash. Each three-hour calculation requires all three hours to be eligible. The current hour is incomplete.
+The totals include cached input. An eligible hour has local tokens between two comparable readings. Rates exclude tokens at or before the opening timestamp and after the closing timestamp. An internal gap over 30 minutes, reset, negative net change or missing quota prevents a rate estimate. Each three-hour calculation requires all three hours to be eligible. The current hour is incomplete.
 
 The arrows move by 24 clock hours in **Overview**. In **Tokens / 1 pp**, each page contains up to 24 active hours, ordered from oldest to newest. Idle periods and quota-only readings do not occupy columns. **Latest** returns to the newest page.
 
@@ -49,14 +49,17 @@ The arrows move by 24 clock hours in **Overview**. In **Tokens / 1 pp**, each pa
 
 ## Quota analysis
 
+See [measurement rules and independent verification](docs/measurement.md) for formulas, underlying assumptions, worked examples and the CSV checker.
+
 **Quota analysis** opens the newest cycle with a measurable change on both sides of 50% used, or the newest available cycle if none qualifies. Use the arrows to move between resets and **Latest** for the newest cycle. Each provider and quota window has its own history. Quota comparisons include all models.
 
-- **Remaining quota** plots the remaining percentage against cumulative local tokens. Each segment connects the opening and closing readings for an eligible hour. The horizontal axis includes active hours with incomplete readings, leaving a gap in the line.
-- **Tokens per percentage point** divides the total local tokens in each 10% usage band by its measured change. **Quota used per million tokens** shows the inverse rate. Higher bars on the right mean faster consumption. Hover over either chart to compare both rates for a band.
+- **Remaining quota** plots the remaining percentage against cumulative local tokens. Each segment connects the opening and closing readings for an eligible hour. The horizontal axis includes active hours with incomplete readings, leaving a gap in the line. Hover over a reading for the timestamp, remaining quota and cumulative tokens.
+- **Tokens per percentage point** divides the matched tokens in each 10% usage band by its measured change. **Quota used per million tokens** shows the inverse rate. Higher bars on the right mean faster consumption. Hover over either chart for the band rate, matched tokens and measured change.
 - **Tokens between 1 pp changes** appears when the provider reports consecutive whole percentage points. Each bar counts local tokens between the first observed arrivals at adjacent thresholds. Hover for times and counts. The first sample is only a baseline. The scanner skips jumps, breaks continuity after a 30-minute gap or deadline change, and ignores stale dips below the highest reading. The chart leaves missing or repeated steps blank.
+- **Measurement checks** shows how coverage, dips, partial hours, cached reads and an assumed ±0.5 pp endpoint error affect the comparison. The rounding range has no statistical confidence level. **Hourly evidence** exports the timestamps, matched counts and exclusion flags for verification.
 - **Usage bands** lists eligible hours, tokens, percentage points, cache share and output share. **Export CSV** includes all cycles. Choose **Observed 1 pp intervals** to export individual measurements, including any completed steps in the current hour. The charts use only cycles with completed hours.
 
-The summary compares the total percentage points consumed per million tokens in each half. A negative **Drain after 50%** means less quota was consumed for the same number of local tokens in the observed second half. The comparison requires a positive change in both halves. The observed range can cover only part of a cycle.
+The summary compares the total percentage points consumed per million tokens in each half. A negative **Observed drain after 50%** means less quota was consumed for the same number of local tokens in the observed second half. The comparison requires a positive change in both halves. The observed range can cover only part of a cycle.
 
 Hourly comparisons skip the open clock hour and hours containing a reset. Flat readings count toward pooled token totals. Each comparison uses the hourly start and end readings independently. An hour moving from 49% to 51% is excluded from both halves. A move from 39% to 41% counts toward the first half but crosses a 10% band boundary. An hour ending exactly at 50% belongs to the first half if it began below 50%. Individual step measurements use the original event times and can span clock hours, so their coverage can differ from the pooled estimates.
 
@@ -129,8 +132,12 @@ Each hour uses the net difference between comparable samples across concurrent s
 | One reading | Only a baseline exists. No usage change is inferred. |
 | Partial | The first reading in the hour supplies the starting value. |
 | Dip | A reading fell temporarily. A negative net change is omitted. |
-| Gap | Usage changed across a gap longer than 30 minutes within the hour. A gap before a new hour starts a fresh baseline. |
+| Gap | Two readings were more than 30 minutes apart within the hour. A gap before a new hour starts a fresh baseline. |
 | Reset | The reset deadline shifted by more than 90 seconds. A window crossing is excluded from the rate. If the reset preceded the hour, a fresh baseline starts that hour. |
+| Conflict | Same-time readings disagree or the hour has incompatible records. |
+| Deadline | A reading lacks a valid future deadline. |
+| Invalid | The token components are inconsistent. |
+| At limit | A flat 100% reading cannot reveal additional consumption. |
 | Mixed | More than one model contributed to the hour. No individual model receives that quota change. |
 | No quota | A token count exists without a reading for the selected quota window. |
 

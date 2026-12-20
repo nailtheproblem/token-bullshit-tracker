@@ -360,7 +360,65 @@ static void providerIcon(Provider p, NSImage *image, CGFloat x, CGFloat y) {
 
 enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight = 106 };
 
+typedef struct {
+    NSPoint position;
+    Count ms, tokens;
+    double remaining;
+} TracePoint;
+enum { RemainingHover = 110 };
+static NSData *quotaTrace(Curve cycle, NSData *account) {
+    const Hour *rows = account.bytes;
+    NSMutableData *trace = [NSMutableData data];
+    Count sum = 0;
+    for (int i = cycle.firstIndex; i <= cycle.lastIndex; i++) {
+        Hour r = rows[i];
+        if (!r.total || r.flags & Reset)
+            continue;
+        Count start = sum + r.prefix;
+        sum += r.total;
+        if (!matched(r))
+            continue;
+        for (int end = 0; end < 2; end++) {
+            Count n = start + (end ? matched(r) : 0);
+            double used = end ? r.last : r.first;
+            Count ms = end ? r.endMS : r.startMS;
+            TracePoint point = {.position = NSMakePoint(98 + 790. * n / cycle.total, 294 + .99 * used),
+                                .tokens = n,
+                                .ms = ms ?: (r.hour + end) * 3600000,
+                                .remaining = 100 - used};
+            [trace appendBytes:&point length:sizeof point];
+        }
+    }
+    return trace;
+}
+static int nearestReading(NSData *trace, NSPoint cursor) {
+    const TracePoint *a = trace.bytes;
+    CGFloat best = CGFLOAT_MAX;
+    int hit = -1;
+    for (int i = 0; i < (int)(trace.length / sizeof(TracePoint)); i += 2) {
+        // Never create a point inside an unobserved interval.
+        if (cursor.x < a[i].position.x - 6 || cursor.x > a[i + 1].position.x + 6)
+            continue;
+        for (int k = i; k < i + 2; k++) {
+            CGFloat dx = fabs(a[k].position.x - cursor.x);
+            CGFloat distance = dx + .01 * fabs(a[k].position.y - cursor.y);
+            if (distance < best) {
+                best = distance;
+                hit = k;
+            }
+        }
+    }
+    return hit < 0 ? -1 : RemainingHover + hit;
+}
+static NSString *scenarioLabel(Range r) {
+    if (!isfinite(r.low))
+        return @"Insufficient change";
+    return fmt(@"%@ to %@", deltaLabel(r.low), isinf(r.high) ? @"unbounded" : deltaLabel(r.high));
+}
+
 @implementation Dashboard {
+    NSData *trace;
+    BOOL rightChart;
     Hour slots[24], latest;
     ActivePage active;
     Count start, end, total, t3, uncached, output, peak;
@@ -435,24 +493,33 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
     else
         [super mouseDown:event];
 }
+- (void)trackCurve:(NSPoint)p {
+    int target = -1;
+    BOOL right = NO;
+    if (NSPointInRect(p, NSMakeRect(92, 285, 802, 118)))
+        target = nearestReading(trace, p);
+    for (int j = 0; j < 2; j++) {
+        CGFloat x = 45 + 451 * j;
+        if (NSPointInRect(p, NSMakeRect(x, 533, 400, 114))) {
+            target = MIN(9, (int)((p.x - x) / 40));
+            right = j == 1;
+        }
+    }
+    if (stepCount && NSPointInRect(p, NSMakeRect(98, 725, 790, 125)))
+        target = 10 + MIN(99, (int)((p.x - 98) / 7.9));
+    if (target != hover || right != rightChart) {
+        rightChart = right;
+        hover = target;
+        self.needsDisplay = YES;
+    }
+}
 - (void)mouseMoved:(NSEvent *)e {
     if (_mode == ModelsMode || _mode == ResetMode)
         return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     p.y += BodyTop;
     if (_mode == CurveMode) {
-        int target = -1;
-        for (int j = 0; j < 2; j++) {
-            CGFloat x = 45 + 451 * j;
-            if (NSPointInRect(p, NSMakeRect(x, 533, 400, 114)))
-                target = MIN(9, (int)((p.x - x) / 40));
-        }
-        if (stepCount && NSPointInRect(p, NSMakeRect(98, 725, 790, 125)))
-            target = 10 + MIN(99, (int)((p.x - 98) / 7.9));
-        if (target != hover) {
-            hover = target;
-            self.needsDisplay = YES;
-        }
+        [self trackCurve:p];
         return;
     }
     int count = _mode == RateMode ? active.count : 24;
@@ -473,7 +540,9 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
         self.now = time(NULL);
     end = self.now / 3600 + 1 - 24 * _offset;
     start = end - 24;
+    BOOL keepHint = hover >= 0 && _mode == CurveMode && trace != nil;
     hover = -1;
+    trace = nil;
     memset(slots, 0, sizeof slots);
     latest = (Hour){0};
     total = t3 = output = uncached = 0;
@@ -524,7 +593,7 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
     int height = _mode == ModelsMode ? 281 + RowHeight * (int)[_snapshot[@"models"] count] + 68
                                      : TableY + RowHeight * MAX(3, n) + 82;
     if (_mode == ResetMode)
-        height = 785;
+        height = 816;
     if (_mode == CurveMode) {
         _cycles = quotaCurves(_account, _now);
         int count = (int)(_cycles.length / sizeof(Curve));
@@ -543,6 +612,7 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
         memset(columns, 0, sizeof columns);
         if (count) {
             Curve c = ((const Curve *)_cycles.bytes)[count - 1 - _cycleIndex];
+            trace = quotaTrace(c, _account);
             const QuotaStep *a = _steps.bytes;
             for (NSUInteger j = 0; j < _steps.length / sizeof(QuotaStep); j++) {
                 QuotaStep r = a[j];
@@ -560,10 +630,17 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
                 }
             }
         }
-        height = 1100 + (stepCount ? 206 : 0);
+        height = 1313 + (stepCount ? 206 : 0);
     } else
         _cycles = nil;
     [self setFrameSize:NSMakeSize(Width, height - BodyTop)];
+    if (keepHint && self.window) {
+        NSPoint p = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+        if (NSPointInRect(p, self.visibleRect)) {
+            p.y += BodyTop;
+            [self trackCurve:p];
+        }
+    }
     [self.window invalidateCursorRectsForView:self];
     self.needsDisplay = YES;
 }
@@ -793,7 +870,7 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
                                  : @"No activity recorded";
         if (rates)
             value = isfinite(perPoint(r)) ? fmt(@"%@ tokens / pp", number(llround(perPoint(r))))
-                    : valid(r)            ? @"No quota change"
+                    : matched(r)          ? @"No quota change"
                                           : @"No comparable readings";
         label(value, x + 14, 301, w - 25, 13, Accent, YES, NO);
         NSString *detail = _source == GeminiCLI && r.hour ? fmt(@"%@ output", number(r.output))
@@ -801,7 +878,7 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
                                                           : @"No comparable samples";
         if (rates)
             detail = isfinite(rolling[hover]) ? fmt(@"3h pooled    %@ / pp", rateLabel(rolling[hover]))
-                                              : fmt(@"%@ tokens", number(r.total));
+                                              : fmt(@"%@ matched tokens", number(matched(r)));
         label(detail, x + 14, 325, w - 25, 12, rates ? Muted : Amber, NO, NO);
         if (reset) {
             Boundary b = active.markers[hover];
@@ -904,15 +981,7 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
     panel(NSMakeRect(27, 674, 890, 190));
     label(@"Tokens between 1 pp changes", 45, 689, 375, 16, Ink, YES, NO);
     NSString *hint = fmt(@"%d observed steps   ·   Blank columns lack complete intervals", stepCount);
-    if (hover >= 10 && hover < 110) {
-        int i = hover - 10;
-        QuotaStep r = columns[i];
-        NSString *value = r.total ? fmt(@"%@ tokens   ·   %@–%@ KST", number(r.total),
-                                        stamp(r.from / 1000, @"MMM d, HH:mm"), stamp(r.to / 1000, @"HH:mm"))
-                                  : @"No complete interval";
-        hint = fmt(@"%d → %d%%   ·   %@", i, i + 1, value);
-    }
-    label(hint, 351, 691, 545, 12, hover >= 10 ? Ink : Muted, NO, YES);
+    label(hint, 351, 691, 545, 12, Muted, NO, YES);
     Count top = 1;
     for (int i = 0; i < 100; i++)
         top = MAX(top, columns[i].total);
@@ -941,6 +1010,118 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
     }
 }
 
+- (void)showHintAt:(NSPoint)anchor
+             title:(NSString *)title
+             value:(NSString *)value
+            detail:(NSString *)detail
+              tint:(NSColor *)color {
+    CGFloat w = 242, h = 83;
+    CGFloat x = anchor.x < Width / 2 ? anchor.x + 17 : anchor.x - 17 - w;
+    NSRect visible = self.visibleRect;
+    CGFloat y =
+        MAX(NSMinY(visible) + BodyTop + 5, MIN(NSMaxY(visible) + BodyTop - h - 5, anchor.y - h / 2));
+    NSRect rect = NSMakeRect(round(x), round(y), w, h);
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [NSShadow new];
+    shadow.shadowBlurRadius = 9;
+    shadow.shadowColor = [NSColor colorWithWhite:0 alpha:.45];
+    shadow.shadowOffset = NSMakeSize(0, -2);
+    [shadow set];
+    rounded(rect, 11, rgb(0x25252d), rgb(0x494952));
+    [NSGraphicsContext restoreGraphicsState];
+    label(title, x + 14, y + 10, w - 25, 12, Ink, YES, NO);
+    label(value, x + 14, y + 31, w - 25, 14, color, YES, NO);
+    label(detail, x + 14, y + 55, w - 25, 12, Muted, NO, NO);
+}
+- (void)drawCurveHint:(Curve)c {
+    if (hover < 0)
+        return;
+    if (hover >= RemainingHover) {
+        NSUInteger index = hover - RemainingHover;
+        if (index >= trace.length / sizeof(TracePoint))
+            return;
+        TracePoint p = ((const TracePoint *)trace.bytes)[index];
+        NSBezierPath *guide = [NSBezierPath bezierPath];
+        [guide moveToPoint:NSMakePoint(p.position.x, 294)];
+        [guide lineToPoint:NSMakePoint(p.position.x, 393)];
+        [guide setLineDash:(CGFloat[]){3, 3} count:2 phase:0];
+        [[Accent colorWithAlphaComponent:.6] setStroke];
+        [guide stroke];
+        point(p.position.x, p.position.y, 9, [Accent colorWithAlphaComponent:.2]);
+        point(p.position.x, p.position.y, 5.5, Ink);
+        point(p.position.x, p.position.y, 3.8, Blue);
+        [self showHintAt:p.position
+                   title:stamp(p.ms / 1000, @"MMM d, HH:mm:ss 'KST'")
+                   value:fmt(@"%@%% remaining   ·   %@%% used", pct(p.remaining), pct(100 - p.remaining))
+                  detail:fmt(@"%@ local tokens", number(p.tokens))
+                    tint:Accent];
+    } else if (hover >= 10) {
+        int i = hover - 10;
+        QuotaStep step = columns[i];
+        NSString *when = step.total ? fmt(@"%@ – %@ KST", stamp(step.from / 1000, @"MMM d, HH:mm"),
+                                          stamp(step.to / 1000, @"MMM d, HH:mm"))
+                                    : @"No consecutive thresholds";
+        [self showHintAt:NSMakePoint(98 + 7.9 * (i + .5), 779)
+                   title:fmt(@"%d%% → %d%% used", i, i + 1)
+                   value:step.total ? fmt(@"%@ tokens", number(step.total)) : @"No complete interval"
+                  detail:when
+                    tint:i < 50 ? Accent : Violet];
+    } else {
+        Band b = c.bands[hover];
+        NSString *value = @"No eligible hours";
+        if (b.total)
+            value = rightChart ? fmt(@"%.6f pp / 1M", drain(b))
+                    : b.points ? fmt(@"%@ tokens / pp", number(llround(efficiency(b))))
+                               : @"No measured change";
+        [self showHintAt:NSMakePoint(65 + 40 * hover + 451 * rightChart, 574)
+                   title:fmt(@"%d–%d%% used   ·   %d h", 10 * hover, 10 * hover + 10, b.hours)
+                   value:value
+                  detail:b.total ? fmt(@"%@ tokens   ·   %g pp", shortNumber(b.total), b.points)
+                                 : @"No comparable readings"
+                    tint:hover < 5 ? Accent : Violet];
+    }
+}
+
+- (void)drawChecks:(Curve)c {
+    const Curve *all = _cycles.bytes;
+    int n = (int)(_cycles.length / sizeof(Curve)), comparable = 0;
+    for (int i = 0; i < n; i++)
+        if (isfinite(relativeDrain(all[i])))
+            comparable++;
+    Band a = c.halves[0], b = c.halves[1];
+    panel(NSMakeRect(27, 674, 890, 197));
+    label(@"Measurement checks", 45, 688, 360, 16, Ink, YES, NO);
+    label(fmt(@"%d of %d cycles with a change in both halves", comparable, n), 390, 690, 506, 12, Muted, NO,
+          YES);
+    double noDips = contrast(c.noDips[0], c.noDips[1]);
+    double noPartial = contrast(c.noPartial[0], c.noPartial[1]);
+    Range bounds = curveScenario(c);
+    NSArray *keys = @[
+        @"Matched / local tokens", @"Continuous runs by half", @"Hours with dips by half",
+        @"Excluding partial hours", @"Excluding hours with dips", @"Excluding cached reads"
+    ];
+    NSArray *values = @[
+        fmt(@"%@ / %@", shortNumber(a.total + b.total), shortNumber(c.total)),
+        fmt(@"%d / %d", a.runs, b.runs), fmt(@"%d / %d", a.dips, b.dips), deltaLabel(noPartial),
+        deltaLabel(noDips), deltaLabel(uncachedContrast(c))
+    ];
+    for (int i = 0; i < 6; i++) {
+        CGFloat x = i < 3 ? 45 : 488, y = 717 + 22 * (i % 3);
+        label(keys[i], x, y, 225, 12, Muted, NO, NO);
+        label(values[i], x + 207, y, 197, 12, Ink, YES, YES);
+    }
+    rule(45, 789, 850, 1);
+    label(@"Rounding scenario   ·   ±0.5 pp per endpoint", 45, 800, 385, 13, Muted, YES, NO);
+    label(scenarioLabel(bounds), 420, 800, 477, 13, bounds.low <= 0 && bounds.high >= 0 ? Amber : Ink, YES,
+          YES);
+    label(@"Shared endpoints cancel within each run. The range assumes fixed band assignments and excludes "
+          @"sampling error.",
+          45, 823, 855, 12, Muted, NO, NO);
+    label(@"Changes compare pp per million tokens after 50% with the earlier rate. A dash indicates "
+          @"insufficient data.",
+          45, 843, 855, 12, Muted, NO, NO);
+}
+
 - (void)drawCurve {
     int count = (int)(_cycles.length / sizeof(Curve));
     if (!count) {
@@ -950,6 +1131,13 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
     }
     Curve c = ((const Curve *)_cycles.bytes)[count - 1 - _cycleIndex];
     double change = relativeDrain(c);
+    Range scenario = curveScenario(c);
+    BOOL uncertain = scenario.low <= 0 && scenario.high >= 0;
+    double checks[] = {contrast(c.noDips[0], c.noDips[1]), contrast(c.noPartial[0], c.noPartial[1]),
+                       uncachedContrast(c)};
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(checks[i]) || checks[i] * change <= 0)
+            uncertain = YES;
     const Hour *rows = _account.bytes;
     double lo = 101, hi = -1;
     for (int i = c.firstIndex; i <= c.lastIndex; i++) {
@@ -962,8 +1150,8 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
     label(fmt(@"Cycle %d of %d   ·   %@", count - _cycleIndex, count, c.current ? @"Latest" : @"Past"), 28,
           84, 415, 16, Ink, YES, NO);
     NSString *coverage = hi >= 0 ? fmt(@"Observed usage   %@–%@%%", pct(lo), pct(hi)) : @"No quota samples";
-    label(fmt(@"%@   ·   %d crossing 50%%   ·   %d missing", coverage, c.crossed, c.skipped), 335, 87, 581,
-          12, Muted, NO, YES);
+    label(fmt(@"%@   ·   %d crossing 50%%   ·   %d ineligible", coverage, c.crossed, c.skipped), 335, 87,
+          581, 12, Muted, NO, YES);
     for (int i = 0; i < 3; i++) {
         CGFloat x = 27 + 301 * i;
         panel(NSMakeRect(x, 119, 288, 107));
@@ -977,9 +1165,10 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
                           : @"No eligible hours",
                   x + 17, 191, 261, 12, Muted, NO, NO);
         } else {
-            label(@"Drain after 50%", x + 17, 133, 249, 13, Muted, YES, NO);
+            label(@"Observed drain after 50%", x + 17, 133, 249, 13, Muted, YES, NO);
             label(deltaLabel(change), x + 17, 154, 248, 22, Ink, YES, NO);
             label(!isfinite(change) ? @"Both halves need a positive change"
+                  : uncertain       ? @"Inconclusive · See checks below"
                   : change < 0      ? @"Less quota per million tokens"
                   : change > 0      ? @"More quota per million tokens"
                                     : @"Equal quota per million tokens",
@@ -1000,26 +1189,19 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
         CGFloat x = left + width * j / 4.;
         label(shortNumber(llround(c.total * j / 4.)), x - 49, 404, 58, 11, Muted, NO, YES);
     }
-    Count sum = 0;
     NSBezierPath *curve = [NSBezierPath bezierPath];
-    for (int i = c.firstIndex; i <= c.lastIndex; i++) {
-        Hour h = rows[i];
-        if (!h.total || (h.flags & Reset))
-            continue;
-        CGFloat x = left + width * (double)sum / c.total;
-        sum += h.total;
-        CGFloat x2 = left + width * (double)sum / c.total;
-        if (!valid(h) || h.last > 100)
-            continue;
-        CGFloat y = bottom - height * (100 - h.first) / 100., y2 = bottom - height * (100 - h.last) / 100.;
-        [curve moveToPoint:NSMakePoint(x, y)];
-        [curve lineToPoint:NSMakePoint(x2, y2)];
-        point(x2, y2, 2.25, Accent);
+    const TracePoint *points = trace.bytes;
+    for (NSUInteger i = 0; i < trace.length / sizeof(TracePoint); i += 2) {
+        [curve moveToPoint:points[i].position];
+        [curve lineToPoint:points[i + 1].position];
+        if (!i || points[i].ms != points[i - 1].ms)
+            point(points[i].position.x, points[i].position.y, 2.25, Accent);
+        point(points[i + 1].position.x, points[i + 1].position.y, 2.25, Accent);
     }
     [Accent setStroke];
     curve.lineWidth = 2;
     [curve stroke];
-    int highlighted = hover >= 10 ? (hover - 10) / 10 : hover;
+    int highlighted = hover >= RemainingHover ? -1 : hover >= 10 ? (hover - 10) / 10 : hover;
     for (int j = 0; j < 2; j++) {
         CGFloat x = 27 + 451 * j;
         panel(NSMakeRect(x, 453, 439, 205));
@@ -1027,17 +1209,7 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
               Ink, YES, NO);
         NSString *description =
             j ? @"Usage band  ·  Higher means faster drain" : @"Usage band  ·  Higher means more tokens";
-        if (highlighted >= 0 && highlighted < 10) {
-            Band b = c.bands[highlighted];
-            NSString *v = @"No eligible hours";
-            if (b.total)
-                v = j          ? fmt(@"%.5f pp / 1M", drain(b))
-                    : b.points ? fmt(@"%@ tokens / pp", number(llround(efficiency(b))))
-                               : @"No measured change";
-            description =
-                fmt(@"%d–%d%%   ·   %@   ·   %d h", highlighted * 10, highlighted * 10 + 10, v, b.hours);
-        }
-        label(description, x + 17, 495, 406, 12, highlighted >= 0 ? Ink : Muted, NO, NO);
+        label(description, x + 17, 495, 406, 12, Muted, NO, NO);
         double bandPeak = 0;
         for (int i = 0; i < 10; i++) {
             Band b = c.bands[i];
@@ -1063,17 +1235,24 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
             label(fmt(@"%d%%", i * 10), center - 20, 627, 32, 11, Muted, NO, YES);
         }
     }
-    if (stepCount) {
+    if (stepCount)
         [self drawSteps];
+    [self drawCurveHint:c];
+    if (stepCount) {
         NSAffineTransform *offset = [NSAffineTransform transform];
         [offset translateXBy:0 yBy:206];
         [offset concat];
     }
+    [self drawChecks:c];
+    NSAffineTransform *tableOffset = [NSAffineTransform transform];
+    [tableOffset translateXBy:0 yBy:213];
+    [tableOffset concat];
     label(@"Usage bands", 28, 680, 216, 17, Ink, YES, NO);
     label(fmt(@"Completed hours   ·   %d excluded at 10%% boundaries", c.splitBands), 280, 683, 636, 12,
           Muted, NO, YES);
     NSArray *titles = @[
-        @"Used", @"Hours", @"Total tokens", @"Change", @"Tokens / 1 pp", @"pp / 1M", @"Cache %", @"Output %"
+        @"Used", @"Hours", @"Matched tokens", @"Change", @"Tokens / 1 pp", @"pp / 1M", @"Cache %",
+        @"Output %"
     ];
     int xs[] = {39, 135, 206, 347, 451, 594, 700, 808}, widths[] = {94, 58, 128, 91, 129, 92, 89, 93};
     rounded(NSMakeRect(27, 710, 890, 32), 9, Raised, nil);
@@ -1204,6 +1383,10 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
         rule(28, y + 38, 888, 1);
         y += 39;
     }
+    Range bounds = roundingScenario(c.before, c.after);
+    label(fmt(@"%d h comparison   ·   ±0.5 pp per endpoint   ·   %@", c.hours, scenarioLabel(bounds)), 28,
+          y + 15, 890, 13, bounds.low <= 0 && bounds.high >= 0 ? Amber : Muted, YES, NO);
+    y += 24;
     label(@"Total tokens include all local activity. Rates exclude hours without comparable samples. A "
           @"flat reading can hide small changes.",
           28, y + 16, 890, 12, Muted, NO, NO);
@@ -1233,8 +1416,8 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
     int left[] = {38, 136, 268, 378, 468, 603, 689, 793}, width[] = {97, 120, 100, 80, 119, 75, 78, 123};
     if (rates) {
         titles = @[
-            @"Hour", @"Total tokens", @"Change", @"Tokens / 1 pp", @"3h pooled", @"vs. prior 7d",
-            @"Cache %", @"Sample"
+            @"Hour", @"Matched", @"Change", @"Tokens / 1 pp", @"3h pooled", @"vs. prior 7d", @"Cache %",
+            @"Sample"
         ];
         int positions[] = {38, 135, 252, 333, 466, 589, 704, 798},
             widths[] = {95, 109, 70, 119, 110, 102, 78, 115};
@@ -1257,14 +1440,18 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
         if (i == hover)
             rounded(NSMakeRect(27, y, 890, RowHeight), 4, [Accent colorWithAlphaComponent:.07], nil);
         BOOL ok = valid(r);
-        NSString *note = r.flags & Mixed      ? @"Mixed"
-                         : r.flags & Reset    ? @"Reset"
-                         : r.flags & Gap      ? @"Gap"
-                         : r.flags & Single   ? @"One reading"
-                         : r.flags & Reversal ? @"Dip"
-                         : r.flags & Partial  ? @"Partial"
-                         : r.first < 0        ? @"No quota"
-                                              : @"";
+        NSString *note = r.first == 100 && r.last == 100 ? @"At limit"
+                         : r.flags & InvalidTokens       ? @"Invalid"
+                         : r.flags & Conflict            ? @"Conflict"
+                         : r.flags & Deadline            ? @"Deadline"
+                         : r.flags & Mixed               ? @"Mixed"
+                         : r.flags & Reset               ? @"Reset"
+                         : r.flags & Gap                 ? @"Gap"
+                         : r.flags & Single              ? @"One reading"
+                         : r.flags & Reversal            ? @"Dip"
+                         : r.flags & Partial             ? @"Partial"
+                         : r.first < 0                   ? @"No quota"
+                                                         : @"";
         if (rates && active.markers[i].at)
             note = active.markers[i].at < r.hour * 3600 ? @"After reset" : @"Reset";
         if (_source == GeminiCLI)
@@ -1281,15 +1468,17 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
             : r.first >= 0   ? fmt(@"%@ → %@%%", pct(r.first), pct(r.last))
                              : @"—",
             ok ? fmt(@"+%@ pp", pct(r.last - r.first)) : @"—",
-            ok && r.total ? fmt(@"%.4f", (r.last - r.first) * 1e6 / r.total) : @"—", note
+            matched(r) ? fmt(@"%.4f", (r.last - r.first) * 1e6 / matched(r)) : @"—", note
         ];
         if (!r.total && r.seen)
             cells = @[ cells[0], @"—", @"—", @"—", cells[4], cells[5], @"—", note ];
         NSString *cached = r.total ? fmt(@"%.1f%%", 100. * r.cached / r.total) : @"—";
         if (rates) {
+            cached = matched(r) ? fmt(@"%.1f%%", 100. * (r.cached - r.unpairedCached) / matched(r)) : @"—";
             double rate = perPoint(r), diff = 100 * (rate / pooledRate(history) - 1);
             cells = @[
-                cells[0], cells[1], cells[5], isfinite(rate) ? number(llround(rate)) : @"—",
+                cells[0], matched(r) ? number(matched(r)) : @"—", cells[5],
+                isfinite(rate) ? number(llround(rate)) : @"—",
                 isfinite(rolling[i]) ? number(llround(rolling[i])) : @"—", deltaLabel(diff), cached, note
             ];
             for (int k = 0; k < 8; k++)
@@ -1343,8 +1532,8 @@ enum { PlotX = 100, Step = 31, PlotWidth = Step * 24, FloorY = 379, PlotHeight =
         return;
     }
     if (rates && !_failed) {
-        label(@"Rates include cached tokens. Pooled values divide eligible tokens by total quota change, "
-              @"including hours with no visible change.",
+        label(@"Matched tokens fall between comparable readings and include cache reads. Pooled rates "
+              @"retain flat hours.",
               28, y, 890, 12, Muted, NO, NO);
         label(@"Mixed-model hours have no per-model rate. Resets and changes across gaps are excluded. "
               @"Account rounding can affect estimates.",

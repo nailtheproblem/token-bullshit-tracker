@@ -24,10 +24,22 @@ typedef struct {
     ResetOrigin origin;
     BOOL estimated;
     Count hour, total, cached, input, output, t3, seen, reset;
+    Count startMS, endMS, prefix, unpaired, unpairedCached, unpairedOutput;
     double first, last;
     int flags;
 } Hour;
-enum { Partial = 1, Gap = 2, Reset = 4, Reversal = 8, Mixed = 16, Single = 32, Interrupted = 64 };
+enum {
+    Partial = 1,
+    Gap = 2,
+    Reset = 4,
+    Reversal = 8,
+    Mixed = 16,
+    Single = 32,
+    Interrupted = 64,
+    Conflict = 128,
+    Deadline = 256,
+    InvalidTokens = 512
+};
 typedef struct {
     int files, errors;
     Reading weekly, shortTerm;
@@ -48,9 +60,15 @@ NSString *claudeHome(void);
 typedef struct {
     Count tokens;
     double points;
-    int hours;
+    int hours, runs;
+    Count endMS;
 } Pool;
 Pool poolHours(NSData *data, Count start, Count end);
+Count matched(Hour r);
+typedef struct {
+    double low, high;
+} Range;
+Range roundingScenario(Pool before, Pool after);
 double perPoint(Hour r);
 double pooledRate(Pool pool);
 double rollingRate(const Hour *rows, NSUInteger i);

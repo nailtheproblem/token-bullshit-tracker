@@ -336,7 +336,7 @@ static NSDictionary *readCredits(void) {
                            [task terminate];
                    });
     NSString *request = @"{\"method\":\"initialize\",\"id\":0,\"params\":{\"clientInfo\":{\"name\":"
-                        @"\"tusd\",\"title\":\"Token usage shitting detector\",\"version\":\"1.4.0\"}}}\n"
+                        @"\"tusd\",\"title\":\"Token usage shitting detector\",\"version\":\"1.5.0\"}}}\n"
                          "{\"method\":\"initialized\"}\n"
                          "{\"method\":\"account/rateLimits/"
                          "read\",\"id\":1,\"params\":{\"excludeResetCreditDetails\":false}}\n";

@@ -48,10 +48,9 @@ Comparison compareReset(NSData *data, Boundary b, int hours, Count now) {
     return result;
 }
 NSString *resetCSV(NSData *data, Count now) {
-    NSMutableString *s =
-        [@"reset_kst,timing,side,hours,total_tokens,eligible_hours,eligible_tokens,change_"
-         @"pp,pp_per_million,tokens_per_pp,reset_source,no_manual_use,announcement_kst,source_url\n"
-            mutableCopy];
+    NSMutableString *s = [@"reset_kst,timing,side,hours,total_tokens,eligible_hours,eligible_tokens,change_"
+                          @"pp,pp_per_million,tokens_per_pp,reset_source,no_manual_use,announcement_kst,"
+                          @"source_url,runs,scenario_low_pct,scenario_high_pct\n" mutableCopy];
     NSData *points = boundaries(data);
     const Boundary *a = points.bytes;
     for (NSUInteger i = 0; i < points.length / sizeof(Boundary); i++) {
@@ -72,12 +71,22 @@ NSString *resetCSV(NSData *data, Count now) {
                     [s appendString:@",,"];
                 if (p.points > 0)
                     [s appendFormat:@"%lld", llround(pooledRate(p))];
-                [s appendFormat:@",%@,%@,%@,%@\n", originCode(a[i].origin), a[i].noManual ? @"yes" : @"",
+                [s appendFormat:@",%@,%@,%@,%@", originCode(a[i].origin), a[i].noManual ? @"yes" : @"",
                                 a[i].postTime ? stamp(a[i].postTime, @"yyyy-MM-dd HH:mm:ss") : @"",
                                 a[i].postID
                                     ? [NSString stringWithFormat:@"https://x.com/thsottiaux/status/%lld",
                                                                  a[i].postID]
                                     : @""];
+                Range bounds = roundingScenario(c.before, c.after);
+                [s appendFormat:@",%d,", p.runs];
+                if (side && isfinite(bounds.low))
+                    [s appendFormat:@"%.8f", bounds.low];
+                [s appendString:@","];
+                if (side && isfinite(bounds.high))
+                    [s appendFormat:@"%.8f", bounds.high];
+                else if (side && isinf(bounds.high))
+                    [s appendString:@"unbounded"];
+                [s appendString:@"\n"];
             }
         }
     }

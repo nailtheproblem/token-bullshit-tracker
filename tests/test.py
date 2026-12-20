@@ -66,6 +66,95 @@ class ScanTest(unittest.TestCase):
         self.stats = p.stderr
         return list(csv.DictReader(io.StringIO(p.stdout)))
 
+    def test_denominator_uses_only_tokens_inside_readings(self):
+        tail = sample("02:19", 8, 3800, tokens=1700)
+        tail["payload"]["rate_limits"] = None
+        self.append(sample("02:05", 10, 1800, tokens=1800),
+                    sample("02:09", 11, 2100, tokens=300), tail,
+                    sample("03:02", 12, 4200, tokens=400),
+                    sample("03:04", 13, 4700, tokens=500))
+        a, b = self.scan()
+        self.assertEqual((a["total"], a["unpaired"], a["matched_tokens"]), ("3800", "3500", "300"))
+        self.assertEqual((a["tokens_per_pp"], a["matched_cached"], a["matched_output"]), ("300", "60", "10"))
+        self.assertEqual((b["tokens_per_pp"], b["matched_tokens"]), ("500", "500"))
+        self.assertEqual(self.rows("--curve")[0]["total_tokens"], "800")
+
+    def test_conflict_at_one_timestamp_and_flat_gap(self):
+        self.append(sample("01:00", 2, 100), sample("01:00", 3, 200), sample("01:01", 5, 300),
+                    sample("02:01", 6, 400), sample("02:32", 6, 500), sample("02:38", 7, 600))
+        a, b = self.scan()
+        self.assertIn("conflict", a["flags"])
+        self.assertIn("gap", b["flags"])
+        self.assertEqual([a["matched_tokens"], b["matched_tokens"]], ["0", "0"])
+
+    def test_shared_endpoints_and_weighted_rate(self):
+        self.append(sample("01:36", 44, 100), sample("01:59", 46, 1100, tokens=1000),
+                    sample("02:01", 46, 1200), sample("02:21", 50, 1500, tokens=300),
+                    sample("03:01", 50, 1600), sample("03:03", 54, 1900, tokens=300))
+        lo, hi = self.rows("--curve")[:2]
+        self.assertEqual((lo["runs"], lo["change_pp"], lo["total_tokens"]), ("1", "6", "1400"))
+        self.assertEqual(lo["tokens_per_pp"], "233")
+        self.assertEqual(hi["runs"], "1")
+        self.assertAlmostEqual(float(hi["relative_drain_pct"]), 100 * (4/300 / (6/1400) - 1))
+        self.assertAlmostEqual(float(hi["scenario_low_pct"]), 100 * (3/300 / (7/1400) - 1))
+        self.assertAlmostEqual(float(hi["scenario_high_pct"]), 100 * (5/300 / (5/1400) - 1))
+
+    def test_missing_deadlines_and_bad_components(self):
+        invalid = sample("02:01", 7, 300)
+        invalid["payload"]["info"]["last_token_usage"]["cached_input_tokens"] = 400
+        self.append(sample("01:00", 1, 100, reset=0), sample("01:01", 2, 200, reset=0),
+                    invalid, sample("02:04", 8, 400))
+        a, b = self.scan()
+        self.assertIn("deadline", a["flags"])
+        self.assertIn("invalid", b["flags"])
+        self.assertFalse(a["tokens_per_pp"] or b["tokens_per_pp"])
+
+    def test_exact_checker_accepts_export_and_detects_changed_denominator(self):
+        self.append(sample("01:01", 40, 100), sample("01:21", 46, 300, tokens=200),
+                    sample("02:04", 50, 400), sample("02:14", 53, 500))
+        hourly = self.root / "hourly.csv"
+        bands = self.root / "bands.csv"
+        tool = CLI.parents[1] / "tools" / "verify.py"
+        hourly.write_bytes(subprocess.check_output([CLI], env=self.env, stderr=subprocess.PIPE))
+        bands.write_bytes(subprocess.check_output([CLI, "--curve"], env=self.env))
+        subprocess.run(["python3", tool, hourly, bands, "--codex-home", self.root], check=True, stdout=subprocess.PIPE)
+        rows = list(csv.DictReader(io.StringIO(hourly.read_text())))
+        rows[0]["matched_tokens"] = "201"
+        with hourly.open("w") as f:
+            writer = csv.DictWriter(f, fieldnames=rows[0])
+            writer.writeheader()
+            writer.writerows(rows)
+        result = subprocess.run(["python3", tool, hourly, bands], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Denominator mismatch", result.stderr)
+
+    def test_independent_chunks_and_repeated_samples(self):
+        self.append(sample("01:00", 40, 100), sample("01:15", 41, 200),
+                    sample("02:00", 41, 300), sample("02:05", 41, 300),
+                    sample("02:20", 42, 400), sample("03:00", 55, 500), sample("03:05", 56, 600))
+        lo, hi = self.rows("--curve")[:2]
+        self.assertEqual((lo["total_tokens"], lo["runs"], lo["change_pp"]), ("200", "2", "2"))
+        self.assertEqual(hi["scenario_high_pct"], "unbounded")
+        self.assertEqual(hi["scenario_low_pct"], "-100.00000000")
+        self.assertEqual(hi["no_partial_pct"], "")
+
+    def test_simultaneous_token_records_and_dip_sensitivity(self):
+        self.append(sample("01:01", 45, 100), sample("01:02", 47, 200),
+                    sample("01:03", 46, 300), sample("01:04", 48, 400),
+                    sample("02:04", 52, 500), sample("02:15", 54, 600))
+        self.append(sample("01:01", 45, 800, tokens=800), sample("01:04", 48, 1200, tokens=400),
+                    path=self.archive / "other.jsonl")
+        a, b = self.rows("--curve")[:2]
+        self.assertEqual((a["total_tokens"], a["change_pp"], a["dip_hours"]), ("700", "3", "1"))
+        self.assertEqual(b["no_dips_pct"], "")
+        self.assertTrue(b["relative_drain_pct"])
+
+    def test_saturated_readings_do_not_add_exposure(self):
+        self.append(sample("01:30", 99, 100), sample("01:52", 100, 200),
+                    sample("02:02", 100, 300), sample("02:22", 100, 400))
+        self.assertEqual(self.rows("--curve")[1]["total_tokens"], "100")
+        self.assertEqual(self.scan()[1]["matched_tokens"], "0")
+
     def test_no_logs(self):
         self.archive.rmdir()
         self.assertEqual(self.scan(), [])
@@ -155,7 +244,7 @@ class ScanTest(unittest.TestCase):
     def test_model_switch_mixed_hours_and_cached_context(self):
         self.append({"type": "turn_context", "payload": {"model": "model-A"}},
                     sample("01:01", 11, 100), sample("01:15", 12, 200))
-        self.assertEqual(self.rows("--model", "model-A")[0]["tokens_per_pp"], "200")
+        self.assertEqual(self.rows("--model", "model-A")[0]["tokens_per_pp"], "100")
         self.append(sample("01:17", 12, 300),
                     {"type": "turn_context", "payload": {"model": "model-B"}},
                     sample("01:45", 13, 400), sample("02:03", 14, 500))
@@ -167,7 +256,7 @@ class ScanTest(unittest.TestCase):
         b, c = self.rows("--model", "model-B")
         self.assertEqual(b["total"], "100")
         self.assertEqual(c["tokens_per_pp"], "100")
-        self.assertEqual(self.scan()[0]["tokens_per_pp"], "200")
+        self.assertEqual(self.scan()[0]["tokens_per_pp"], "150")
         self.assertEqual(subprocess.check_output([CLI, "--models"], env=self.env, text=True).splitlines(),
                          ["model-A", "model-B"])
 
@@ -176,10 +265,10 @@ class ScanTest(unittest.TestCase):
                     sample("02:05", 4, 300), sample("02:34", 4, 400),
                     sample("03:02", 6, 500), sample("05:01", 6, 600))
         a, b, c, d = self.scan()
-        self.assertEqual(a["tokens_per_pp"], "200")
+        self.assertEqual(a["tokens_per_pp"], "100")
         self.assertEqual(b["tokens_per_pp"], "")
         self.assertEqual(c["tokens_per_pp"], "50")
-        self.assertEqual(c["tokens_per_pp_3h"], "167")
+        self.assertEqual(c["tokens_per_pp_3h"], "133")
         self.assertEqual(d["tokens_per_pp_3h"], "")
 
     def test_no_ratio_for_reset_or_gap(self):
@@ -261,6 +350,14 @@ class ScanTest(unittest.TestCase):
                     path=projects / "test.jsonl")
         row, = self.rows("--claude", "--model", "test")
         self.assertEqual(row["change_pp"], "2")
+        self.assertEqual(row["tokens_per_pp"], "")
+        self.assertEqual(row["matched_tokens"], "0")
+        # The assistant message at the opening timestamp is outside (start, end].
+        self.append({"type": "assistant", "timestamp": (now + timedelta(minutes=1)).isoformat(),
+                     "message": {"id": "B", "model": "test", "usage": {"input_tokens": 600}}},
+                    path=projects / "test.jsonl")
+        row, = self.rows("--claude", "--model", "test")
+        self.assertEqual(row["matched_tokens"], "600")
         self.assertEqual(row["tokens_per_pp"], "300")
         self.assertEqual(self.rows("--claude", "--5h")[0]["change_pp"], "5")
         self.assertEqual(self.scan(), [])
@@ -312,7 +409,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(before["reset_kst"], "2026-01-01 12:30:00")
         self.assertEqual(before["total_tokens"], "200")
         self.assertEqual(after["total_tokens"], "200")
-        self.assertEqual(before["tokens_per_pp"], "100")
+        self.assertEqual(before["tokens_per_pp"], "50")
         self.assertEqual(after["tokens_per_pp"], "200")
 
     def test_schedule_shift_without_drop_is_not_a_reset(self):
@@ -327,8 +424,8 @@ class ScanTest(unittest.TestCase):
                     sample("03:05", 51, 500), sample("03:15", 53, 600))
         rows = self.rows("--curve")
         self.assertEqual(len(rows), 12)
-        self.assertEqual([r["tokens_per_pp"] for r in rows[:2]], ["200", "100"])
-        self.assertEqual([r["pp_per_million"] for r in rows[:2]], ["5000.000000", "10000.000000"])
+        self.assertEqual([r["tokens_per_pp"] for r in rows[:2]], ["100", "50"])
+        self.assertEqual([r["pp_per_million"] for r in rows[:2]], ["10000.000000", "20000.000000"])
         self.assertEqual(rows[0]["excluded_crossings"], "1")
         self.assertEqual(rows[2]["pp_per_million"], "")
 
