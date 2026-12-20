@@ -47,15 +47,50 @@ The arrows move by 24 clock hours in **Overview**. In **Tokens / 1 pp**, each pa
 
 **Export CSV** saves the selected report across all available hours. Each quota reading belongs to its account. Single-model reports omit changes during hours shared by multiple models.
 
+## Quota analysis
+
+**Quota analysis** opens the newest cycle with a measurable change on both sides of 50% used, or the newest available cycle if none qualifies. Use the arrows to move between resets and **Latest** for the newest cycle. Each provider and quota window has its own history. Quota comparisons include all models.
+
+- **Remaining quota** plots the remaining percentage against cumulative local tokens. Each segment connects the opening and closing readings for an eligible hour. The horizontal axis includes active hours with incomplete readings, leaving a gap in the line.
+- **Tokens per percentage point** divides the total local tokens in each 10% usage band by its measured change. **Quota used per million tokens** shows the inverse rate. Higher bars on the right mean faster consumption. Hover over either chart to compare both rates for a band.
+- **Tokens between 1 pp changes** appears when the provider reports consecutive whole percentage points. Each bar counts local tokens between the first observed arrivals at adjacent thresholds. Hover for times and counts. The first sample is only a baseline. The scanner skips jumps, breaks continuity after a 30-minute gap or deadline change, and ignores stale dips below the highest reading. The chart leaves missing or repeated steps blank.
+- **Usage bands** lists eligible hours, tokens, percentage points, cache share and output share. **Export CSV** includes all cycles. Choose **Observed 1 pp intervals** to export individual measurements, including any completed steps in the current hour. The charts use only cycles with completed hours.
+
+The summary compares the total percentage points consumed per million tokens in each half. A negative **Drain after 50%** means less quota was consumed for the same number of local tokens in the observed second half. The comparison requires a positive change in both halves. The observed range can cover only part of a cycle.
+
+Hourly comparisons skip the open clock hour and hours containing a reset. Flat readings count toward pooled token totals. Each comparison uses the hourly start and end readings independently. An hour moving from 49% to 51% is excluded from both halves. A move from 39% to 41% counts toward the first half but crosses a 10% band boundary. An hour ending exactly at 50% belongs to the first half if it began below 50%. Individual step measurements use the original event times and can span clock hours, so their coverage can differ from the pooled estimates.
+
+![Quota analysis with synthetic data](docs/curve.png)
+
 ## Compare resets
 
 **Reset history** compares total local activity and quota consumed per million tokens across equal intervals. The arrows switch between resets for the selected provider and window. The cards also show eligible hours and tokens per percentage point, from before to after. The comparison uses all models. The chart covers up to 24 hours on either side of a weekly reset and up to five hours for a five-hour reset. The table and CSV also include shorter and longer intervals as records permit.
 
-- A scheduled reset uses the prior deadline when it falls between two samples and a new deadline appears. A lower reading with a changed schedule before that deadline is marked **First observed**. The exact reset time and cause are unknown.
+- A scheduled reset uses the prior deadline when it falls between two samples and a new deadline appears. A lower reading with a changed schedule before that deadline is marked **First observed**. The exact time is unknown. The app estimates the source when supporting evidence is available.
 - Each side uses the same number of completed clock hours. A partial reset hour is skipped. Adjacent resets limit the available span.
 - Total volume includes all local tokens. Quota intensity uses only eligible hours and equals the sum of percentage-point changes divided by eligible tokens in millions. Check coverage, cache mix and sample size before interpreting differences. A zero or missing rate on either side suppresses the relative change.
 
 ![Reset comparison with synthetic data](docs/resets.png)
+
+### Codex reset sources
+
+When Codex is selected, the app can read the available reset balance through the installed, signed-in Codex CLI. It requests only `account/rateLimits/read` after initialization. The app checks about every 15 minutes and on a changed deadline. The terminal watcher checks on refresh. No reset is redeemed.
+
+| Label | Evidence |
+| --- | --- |
+| Scheduled | The previous deadline passed between readings. |
+| Likely banked reset | Exactly one unexpired credit disappeared across a matching deadline change. |
+| Possible OpenAI reset | The set of available credits stayed the same across that change. |
+| Likely OpenAI reset | A public reset announcement matches the observed interval. Evidence of a spent credit takes priority. |
+| Unknown | No qualifying evidence is available. |
+
+Credit comparisons require complete snapshots for the same account no more than 30 minutes apart, one on either side of the first observed reset. Deadlines must agree with the local logs within 90 seconds. Expiring credits, replacements and account switches can prevent attribution. OpenAI describes the [different types of reset](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex). An announcement alone cannot confirm that a particular account was included.
+
+The app and watcher periodically fetch the [public Codex Resets feed](https://codex-resets.com/api/v1/resets) when Codex readings exist. The request contains no local usage, account identifiers or timestamps. This third-party service can see ordinary request metadata, including the IP address. The app checks at most every 30 minutes and keeps the latest successful results. It accepts regular reset posts attributed to `thsottiaux`. A post can precede the last old reading by up to 15 minutes or follow the first new reading by up to an hour, with a 24-hour lookback limit.
+
+In **Reset history**, use the source menu on an early reset to record **Banked reset**, **OpenAI reset** or **Other**. **No manual use** records that the user did not redeem a credit personally and preserves the inferred source. **Automatic** clears the annotation. These choices stay in the local cache. **View post** opens the matching public announcement.
+
+Set `TUSD_RESET_FEED=off` to disable public requests and `TUSD_CODEX=off` to disable balance queries, or set `TUSD_CODEX` to an absolute path to a trusted Codex CLI. Existing cache entries remain available. One-shot local Codex reports run offline.
 
 ## Model summary
 
@@ -73,7 +108,11 @@ tusd --claude --watch               # Follow Claude Code
 tusd --claude --5h                  # Five-hour Claude quota and local tokens
 tusd --gemini --watch               # Sample Antigravity Gemini quota and cache totals
 tusd --gemini-cli                   # Standalone Gemini CLI session totals
+tusd --curve                        # Compare halves and 10% bands across quota cycles
+tusd --steps                        # Export observed 1 pp intervals
 tusd --resets                       # Compare Codex resets
+tusd --sync-resets                  # Read the current Codex balance into the local cache
+tusd --sync-announcements           # Fetch the public Codex reset feed
 tusd --claude --resets              # Compare Claude weekly resets
 tusd --csv > usage.csv              # Hourly Codex counts and ratios
 tusd --t3 > models.csv              # T3 Code daily totals by provider and model
@@ -113,7 +152,7 @@ The optional T3 view reads the latest summary in `~/.t3/userdata/usage-summary-c
 
 The first Codex or Claude scan reads the logs in bounded chunks. Later scans resume from a saved byte offset, merge cached usage events and process appended lines. FSEvents batches changes over a few seconds. A metadata check every five seconds catches writes that do not trigger a fresh notification, including appends to open files. The scanner expects append-only logs and skips oversized event lines of roughly 32 KiB for Codex or 1 MiB for Claude Code. For an in-place log rewrite, clear the cache before reopening.
 
-The local cache lives under `~/Library/Caches/io.github.token-usage-shitting-detector/v3`. Set `TUSD_CACHE` to override its directory. The cache contains offsets, timestamps, token counts, model names, numeric deduplication keys, quota readings and T3 attribution. Prompts and responses are never written to it. The app has no server, telemetry or login item. Only the optional Gemini quota command needs provider access. Treat exported usage histories as private.
+The local cache lives under `~/Library/Caches/io.github.token-usage-shitting-detector/v3`. Set `TUSD_CACHE` to override its directory. The cache contains offsets, timestamps, token counts, model names, numeric deduplication keys, quota readings and T3 attribution. Prompts and responses are never written to it. The app has no server, telemetry or login item. Codex reset tracking also stores public post references, manual labels and up to 4,096 balance samples with hashed account and credit identifiers, expiry times and quota deadlines. Codex balance and Gemini quota checks use the respective provider CLIs. Public reset dates come from Codex Resets. Treat exported usage histories as private.
 
 ## Development
 

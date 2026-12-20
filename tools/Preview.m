@@ -55,8 +55,9 @@ int main(void) {
         c.view.account = data;
         c.view.stats = (ScanStats){.weekly = {c.view.now, (end + 55) * 3600, used},
                                    .shortTerm = {c.view.now, (end + 4) * 3600, 23}};
-        for (int i = 0; i < 5; i++) {
-            c.view.mode = (ScreenMode[]){RateMode, UsageMode, UsageMode, ModelsMode, ResetMode}[i];
+        for (int i = 0; i < 6; i++) {
+            c.view.mode =
+                (ScreenMode[]){RateMode, UsageMode, UsageMode, ModelsMode, ResetMode, CurveMode}[i];
             c.view.source = i == 2 || i == 3 ? Claude : Codex;
             c.view.ratesOnly = i == 0;
             if (i == 3) {
@@ -79,6 +80,35 @@ int main(void) {
                     @"readAt" : @"2026-01-10T03:20:00Z"
                 };
             }
+            if (i == 5) {
+                [w setContentSize:NSMakeSize(Width + SidebarWidth, 1380)];
+                frame = root.bounds;
+                NSMutableData *cycle = [NSMutableData data];
+                for (int j = 0; j < 50; j++) {
+                    Count n = (50 + (j / 5 * 11 % 15) + (j * 7 % 9) + (j >= 25 ? 7 : 0)) * 1000000LL;
+                    Hour r = {.hour = end - 50 + j,
+                              .total = n,
+                              .cached = n * 96 / 100,
+                              .output = n / 200,
+                              .first = 2 * j,
+                              .last = 2 * j + 2};
+                    [cycle appendBytes:&r length:sizeof r];
+                }
+                NSMutableData *steps = [NSMutableData data];
+                for (int j = 1; j < 100; j++) {
+                    if (j % 19 == 3)
+                        continue;
+                    Count at = (end - 50) * 3600000 + j * 1800000;
+                    QuotaStep r = {.from = at,
+                                   .to = at + 1799000,
+                                   .total = (25 + j * 17 % 13 + (j >= 50 ? 4 : 0)) * 1000000LL,
+                                   .used = j + 1};
+                    [steps appendBytes:&r length:sizeof r];
+                }
+                c.view.steps = steps;
+                c.reports = @{@"" : cycle};
+                c.view.stats = (ScanStats){.weekly = {now, (end + 55) * 3600, 100}};
+            }
             [c layout];
             c.view.now = now;
             [c.view update];
@@ -88,7 +118,7 @@ int main(void) {
             [root cacheDisplayInRect:frame toBitmapImageRep:image];
             NSString *path = @[
                 @"docs/dashboard.png", @"build/usage.png", @"build/claude.png", @"docs/models.png",
-                @"docs/resets.png"
+                @"docs/resets.png", @"docs/curve.png"
             ][i];
             if (![[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path
                                                                                            atomically:YES])

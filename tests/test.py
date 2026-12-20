@@ -49,7 +49,7 @@ class ScanTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.env = dict(os.environ, CODEX_HOME=tmp.name, CLAUDE_CONFIG_DIR=tmp.name,
                         TUSD_T3_SUMMARY=str(self.root / "summary.json"), TUSD_CACHE=str(self.root / "cache"))
-        self.env.update(TUSD_PROVIDER_LOGS=str(self.root / "provider"), TUSD_GEMINI_HOME=tmp.name,
+        self.env.update(TUSD_RESET_FEED="off", TUSD_CODEX=str(self.root / "mock-codex"), TUSD_PROVIDER_LOGS=str(self.root / "provider"), TUSD_GEMINI_HOME=tmp.name,
                         TUSD_GEMINI_CACHE=str(self.root / "agy.json"), TUSD_AGY=str(self.root / "mock-agy"))
         self.log = self.root / "sessions" / "test.jsonl"
         self.log.parent.mkdir()
@@ -308,6 +308,7 @@ class ScanTest(unittest.TestCase):
                     sample("04:15", 1, 10200, reset=boundary+604800))
         before, after = self.rows("--resets")[:2]
         self.assertEqual(before["timing"], "scheduled")
+        self.assertEqual(before["reset_source"], "scheduled")
         self.assertEqual(before["reset_kst"], "2026-01-01 12:30:00")
         self.assertEqual(before["total_tokens"], "200")
         self.assertEqual(after["total_tokens"], "200")
@@ -319,6 +320,93 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(self.rows("--resets"), [])
         self.append(sample("02:20", 0, 300, reset=1800300000))
         self.assertEqual(self.rows("--resets")[0]["timing"], "observed")
+
+    def test_curve_and_single_threshold_crossing(self):
+        self.append(sample("01:10", 48, 100), sample("01:15", 49, 200),
+                    sample("02:05", 49, 300), sample("02:15", 51, 400),
+                    sample("03:05", 51, 500), sample("03:15", 53, 600))
+        rows = self.rows("--curve")
+        self.assertEqual(len(rows), 12)
+        self.assertEqual([r["tokens_per_pp"] for r in rows[:2]], ["200", "100"])
+        self.assertEqual([r["pp_per_million"] for r in rows[:2]], ["5000.000000", "10000.000000"])
+        self.assertEqual(rows[0]["excluded_crossings"], "1")
+        self.assertEqual(rows[2]["pp_per_million"], "")
+
+    def test_observed_steps_ignore_dips_jumps_and_discontinuities(self):
+        series = [("01:00", 0), ("01:01", 1), ("01:02", 0), ("01:03", 1),
+                  ("01:04", 2), ("01:05", 4), ("01:06", 5), ("01:50", 6),
+                  ("01:55", 7), ("02:00", 8)]
+        self.append(*(sample(hm, used, 100 * (i+1)) for i, (hm, used) in enumerate(series)))
+        self.append(sample("02:01", 0, 1100, reset=1800300000),
+                    sample("02:02", 1, 1200, reset=1800300000),
+                    sample("02:04", 2, 1300, reset=1800300000))
+        result = self.rows("--steps")
+        self.assertEqual([r["from_used_pct"] for r in result], ["1", "4", "7", "1"])
+        self.assertEqual([r["total_tokens"] for r in result], ["300", "100", "100", "100"])
+        self.assertEqual(result[0]["until_kst"], "2026-01-01 10:04:00")
+        self.assertTrue(all(int(r["to_used_pct"]) - int(r["from_used_pct"]) == 1 for r in result))
+        for arg in ["--curve", "--resets", "--model", "--gemini-cli", "--watch"]:
+            args = [arg] if arg != "--model" else ["--model", "X"]
+            self.assertEqual(subprocess.run([CLI, "--steps", *args], env=self.env, timeout=3).returncode, 2)
+
+    def test_reset_source_evidence(self):
+        from datetime import datetime, timezone
+        t = int(datetime(2026, 1, 1, 3, 20, tzinfo=timezone.utc).timestamp())
+        self.append(sample("03:01", 60, 100), sample("03:20", 0, 200, reset=1800300000))
+        cache = Path(self.env["TUSD_CACHE"])
+        cache.mkdir(exist_ok=True)
+        a = dict(time=t-60, weekly=1800000001, account="A", count=1, available={"x": t+10000})
+        b = dict(time=t+60, weekly=1800300000, account="A", count=0, available={})
+
+        def reset(left, right):
+            (cache / "codex-reset-credits.json").write_text(json.dumps([left, right]))
+            return self.rows("--resets")[0]
+
+        self.assertEqual(reset(a, b)["reset_source"], "likely_banked")
+        same = dict(b, count=1, available=a["available"])
+        self.assertEqual(reset(a, same)["reset_source"], "possible_openai")
+        for left, right in [(dict(a, available={"x": t+100}), b),
+                            (a, dict(b, account="B")), (a, dict(b, weekly=1800100000)),
+                            (a, dict(b, time=t+1801)), (dict(a, count=2), b),
+                            (a, dict(same, available={"y": 0})), (a, dict(b, available=None))]:
+            self.assertEqual(reset(left, right)["reset_source"], "unknown")
+        posts = cache / "codex-reset-posts.json"
+        posts.write_text(json.dumps([{"time": t+3601, "id": 123}]))
+        self.assertEqual(reset(a, same)["reset_source"], "possible_openai")
+        posts.write_text(json.dumps([{"time": t+1200, "id": 456}]))
+        labels = cache / "codex-reset-labels.json"
+        labels.write_text(json.dumps({f"weekly-{t}": 7}))
+        row = reset(a, same)
+        self.assertEqual(row["reset_source"], "likely_openai")
+        self.assertEqual(row["no_manual_use"], "yes")
+        self.assertTrue(row["source_url"].endswith("/456"))
+        self.assertEqual(reset(a, b)["reset_source"], "likely_banked")
+        labels.write_text(json.dumps({f"weekly-{t}": 4}))
+        self.assertEqual(reset(a, same)["reset_source"], "banked_manual")
+
+    def test_read_only_credit_snapshot(self):
+        reply = {"id": 1, "result": {
+            "accountId": "account-private",
+            "rateLimits": {"primary": {"windowDurationMins": 10080, "resetsAt": 1800000000}},
+            "rateLimitResetCredits": {"availableCount": 1, "credits": [
+                {"id": "credit-private", "resetType": "codexRateLimits",
+                 "expiresAt": None, "status": "available"}]}}}
+        script = Path(self.env["TUSD_CODEX"])
+        script.write_text("""#!/usr/bin/env python3
+import json, sys
+assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
+calls = [json.loads(sys.stdin.readline())["method"] for _ in range(3)]
+assert calls == ["initialize", "initialized", "account/rateLimits/read"]
+print({!r}, flush=True)
+""".format(json.dumps(reply)))
+        script.chmod(0o700)
+        subprocess.run([CLI, "--sync-resets"], check=True, env=self.env, timeout=15)
+        raw = (Path(self.env["TUSD_CACHE"]) / "codex-reset-credits.json").read_text()
+        self.assertNotIn("private", raw)
+        entry, = json.loads(raw)
+        self.assertEqual(entry["count"], 1)
+        self.assertEqual(entry["weekly"], 1800000000)
+        self.assertEqual(list(entry["available"].values()), [0])
 
     def test_live_update(self):
         self.append(sample("01:01", 21, 100))

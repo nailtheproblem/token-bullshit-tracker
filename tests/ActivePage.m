@@ -1,3 +1,5 @@
+#import "../src/CodexResets.h"
+#import "../src/Curve.h"
 #import "../src/Usage.h"
 #include <assert.h>
 
@@ -48,11 +50,72 @@ static void pages(void) {
     p = activePage(data, data, 20, NO);
     assert(p.page == 1 && p.count == 2 && p.rows[1].hour == 102 && !p.markers[1].at);
 }
+static void curveTests(void) {
+    Hour hours[] = {
+        {.hour = 10, .total = 500000, .first = 49, .last = 50},
+        {.hour = 11, .total = 500000, .first = 50, .last = 50},
+        {.hour = 12, .total = 500000, .first = 50, .last = 51},
+        {.hour = 13, .total = 150000, .first = 59, .last = 61},
+        {.hour = 14, .total = 500000, .first = 61, .last = 62, .flags = Gap},
+        {.hour = 15, .total = 500000, .first = 62, .last = 62, .flags = Single},
+        {.hour = 16, .total = 500000, .first = 62, .last = 0, .boundary = 16 * 3600 + 10, .flags = Reset},
+        {.hour = 17, .total = 500000, .first = 49, .last = 51},
+        {.hour = 18, .total = 500000, .first = 51, .last = 55}};
+    NSData *data = [NSData dataWithBytes:hours length:sizeof hours];
+    NSData *curves = quotaCurves(data, 18 * 3600 + 300);
+    assert(curves.length == 2 * sizeof(Curve));
+    const Curve *c = curves.bytes;
+    assert(!c[0].current && c[0].end == c[1].begin && c[1].current);
+    assert(c[0].hours == 6 && c[0].skipped == 2 && c[0].splitBands == 1);
+    assert(c[0].halves[0].hours == 1 && c[0].halves[1].hours == 3);
+    assert(c[0].bands[4].points == 1 && c[0].bands[5].points == 1);
+    assert(drain(c[0].bands[4]) == 2 && drain(c[0].bands[5]) == 1);
+    assert(efficiency(c[0].bands[5]) == 1000000 && !isfinite(efficiency(c[0].bands[6])));
+    assert(c[1].hours == 1 && c[1].crossed == 1 && c[1].splitBands == 1);
+    assert(!isfinite(relativeDrain(c[1])));
+    Curve half = {.halves = {{.points = 1, .total = 500000}, {.points = 1, .total = 1000000}}};
+    assert(relativeDrain(half) == -50);
+    // Late discovery of a scheduled reset must split the correct clock hour.
+    Hour delayed[] = {usage(23),
+                      {.hour = 24, .total = 100, .first = -1, .last = -1},
+                      {.hour = 25, .total = 100, .first = -1, .last = -1},
+                      {.hour = 26, .total = 100, .first = 0, .last = 1, .boundary = 24 * 3600 + 95}};
+    data = [NSData dataWithBytes:delayed length:sizeof delayed];
+    curves = quotaCurves(data, 27 * 3600);
+    c = curves.bytes;
+    assert(curves.length == 2 * sizeof(Curve) && c[0].hours == 1 && c[1].hours == 2 && c[1].skipped == 1);
+}
+static void announcementTests(void) {
+    NSMutableDictionary *post = [@{
+        @"announced_at" : @"2026-01-01T03:20:00Z",
+        @"reset_type" : @"regular",
+        @"id" : @"123",
+        @"source" : @{
+            @"type" : @"x_post",
+            @"author" : @"thsottiaux",
+            @"url" : @"https://x.com/thsottiaux/status/123"
+        }
+    } mutableCopy];
+    NSDictionary *feed = @{@"data" : @[ NSNull.null, post ]};
+    NSArray *validPosts = resetAnnouncements(feed);
+    assert(validPosts.count == 1 && [validPosts.firstObject[@"id"] isEqual:@123]);
+    post[@"reset_type"] = @"banked";
+    assert(!resetAnnouncements(feed).count);
+    post[@"reset_type"] = @"regular";
+    post[@"id"] = @"456";
+    assert(!resetAnnouncements(feed).count);
+    post[@"id"] = @"123";
+    post[@"announced_at"] = NSNull.null;
+    assert(!resetAnnouncements(feed).count);
+}
+
 int main(void) {
     @autoreleasepool {
         compactHours();
         skippedResets();
         pages();
+        curveTests();
+        announcementTests();
         puts("Active-hour charts verified");
     }
 }

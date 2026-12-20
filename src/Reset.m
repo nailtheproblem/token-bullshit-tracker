@@ -1,11 +1,20 @@
-#import "Usage.h"
+#import "CodexResets.h"
+static Boundary boundaryFor(Hour r) {
+    return (Boundary){.at = r.boundary,
+                      .estimated = r.estimated,
+                      .origin = r.estimated ? r.origin : OriginScheduled,
+                      .noManual = r.noManual,
+                      .staged = r.staged,
+                      .postTime = r.postTime,
+                      .postID = r.postID};
+}
 NSData *boundaries(NSData *rows) {
     NSMutableData *result = [NSMutableData data];
     const Hour *a = rows.bytes;
     for (NSUInteger i = 0; i < rows.length / sizeof(Hour); i++) {
         if (!a[i].boundary)
             continue;
-        Boundary b = {.at = a[i].boundary, .estimated = a[i].estimated};
+        Boundary b = boundaryFor(a[i]);
         [result appendBytes:&b length:sizeof b];
     }
     return result;
@@ -39,8 +48,10 @@ Comparison compareReset(NSData *data, Boundary b, int hours, Count now) {
     return result;
 }
 NSString *resetCSV(NSData *data, Count now) {
-    NSMutableString *s = [@"reset_kst,timing,side,hours,total_tokens,eligible_hours,eligible_tokens,change_"
-                          @"pp,pp_per_million,tokens_per_pp\n" mutableCopy];
+    NSMutableString *s =
+        [@"reset_kst,timing,side,hours,total_tokens,eligible_hours,eligible_tokens,change_"
+         @"pp,pp_per_million,tokens_per_pp,reset_source,no_manual_use,announcement_kst,source_url\n"
+            mutableCopy];
     NSData *points = boundaries(data);
     const Boundary *a = points.bytes;
     for (NSUInteger i = 0; i < points.length / sizeof(Boundary); i++) {
@@ -61,7 +72,12 @@ NSString *resetCSV(NSData *data, Count now) {
                     [s appendString:@",,"];
                 if (p.points > 0)
                     [s appendFormat:@"%lld", llround(pooledRate(p))];
-                [s appendString:@"\n"];
+                [s appendFormat:@",%@,%@,%@,%@\n", originCode(a[i].origin), a[i].noManual ? @"yes" : @"",
+                                a[i].postTime ? stamp(a[i].postTime, @"yyyy-MM-dd HH:mm:ss") : @"",
+                                a[i].postID
+                                    ? [NSString stringWithFormat:@"https://x.com/thsottiaux/status/%lld",
+                                                                 a[i].postID]
+                                    : @""];
             }
         }
     }
@@ -113,7 +129,7 @@ ActivePage activePage(NSData *data, NSData *account, int page, BOOL ratesOnly) {
             continue;
         pageData.resetCounts[col]++;
         if (t >= pageData.markers[col].at)
-            pageData.markers[col] = (Boundary){t, aggregate[i].estimated};
+            pageData.markers[col] = boundaryFor(aggregate[i]);
     }
     return pageData;
 }

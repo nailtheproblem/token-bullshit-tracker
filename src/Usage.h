@@ -7,8 +7,21 @@ typedef struct {
     Count seen, reset;
     double used;
 } Reading;
+typedef NS_ENUM(int, ResetOrigin) {
+    OriginUnknown,
+    OriginScheduled,
+    OriginLikelyBanked,
+    OriginPossibleOpenAI,
+    OriginBanked,
+    OriginOpenAI,
+    OriginOther,
+    OriginNoManual,
+    OriginAnnouncement
+};
 typedef struct {
-    Count boundary;
+    Count boundary, priorDeadline, nextDeadline, priorSeen, postTime, postID;
+    BOOL noManual, staged;
+    ResetOrigin origin;
     BOOL estimated;
     Count hour, total, cached, input, output, t3, seen, reset;
     double first, last;
@@ -19,14 +32,18 @@ typedef struct {
     int files, errors;
     Reading weekly, shortTerm;
     BOOL quotaError;
-    Count bytes;
+    Count bytes, creditTime, credits, creditWeekly, creditShort;
 } ScanStats;
 NSString *codexHome(void);
 NSString *cachePath(void);
 // Call from a single serial queue. Results contain an ordered array of Hour records.
 typedef NSDictionary<NSString *, NSData *> Reports;
 // Empty key = all models. Each other key contains one model's hourly rows.
-Reports *scan(Provider source, BOOL five, ScanStats *stats);
+typedef struct {
+    Count from, to, total; // Millisecond timestamps and local tokens between consecutive thresholds.
+    int used;
+} QuotaStep;
+Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps);
 NSString *claudeHome(void);
 typedef struct {
     Count tokens;
@@ -48,6 +65,9 @@ NSString *geminiSnapshot(void);
 typedef struct {
     Count at;
     BOOL estimated;
+    ResetOrigin origin;
+    BOOL noManual, staged;
+    Count postTime, postID;
 } Boundary;
 typedef struct {
     Pool before, after;

@@ -11,7 +11,7 @@ enum {
     TableY = 506,
     RowHeight = 38
 };
-typedef NS_ENUM(NSInteger, ScreenMode) { UsageMode, RateMode, ModelsMode, ResetMode };
+typedef NS_ENUM(NSInteger, ScreenMode) { UsageMode, RateMode, ModelsMode, ResetMode, CurveMode };
 @interface Dashboard : NSView
 @property NSData *data;
 @property int offset;
@@ -25,6 +25,8 @@ typedef NS_ENUM(NSInteger, ScreenMode) { UsageMode, RateMode, ModelsMode, ResetM
 @property ScanStats stats;
 @property NSData *account;
 @property int resetIndex;
+@property int cycleIndex;
+@property NSData *cycles, *steps;
 @property BOOL loading;
 @property ScreenMode mode;
 @property NSDictionary *snapshot;

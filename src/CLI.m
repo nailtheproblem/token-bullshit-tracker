@@ -1,15 +1,21 @@
-#import "Usage.h"
+#import "CodexResets.h"
+#import "Curve.h"
 #include <sys/stat.h>
 #include <unistd.h>
 
 static NSString *model = @"";
 static Provider source;
-static BOOL five, listModels, resets;
+static BOOL five, listModels, resets, curve, steps;
 static int report(BOOL watch) {
     @autoreleasepool {
         double start = NSProcessInfo.processInfo.systemUptime;
         ScanStats stats = {0};
-        Reports *reports = scan(source, five, &stats);
+        NSData *points = nil;
+        Reports *reports = scan(source, five, &stats, steps ? &points : NULL);
+        if (watch && source == Codex)
+            monitorCodexCredits(stats, ^{
+                report(YES);
+            });
         if (stats.quotaError)
             fprintf(stderr, "Gemini quota unavailable. Check agy usage --json.\n");
         if (listModels) {
@@ -23,6 +29,10 @@ static int report(BOOL watch) {
         if (!d && !watch) {
             fprintf(stderr, "Model unavailable. Use --models to list recorded models.\n");
             return 2;
+        }
+        if (curve || steps) {
+            printf("%s", (steps ? stepCSV(points) : curveCSV(quotaCurves(d, time(NULL)))).UTF8String);
+            return stats.errors ? 1 : 0;
         }
         if (resets) {
             printf("%s", resetCSV(d, time(NULL)).UTF8String);
@@ -95,6 +105,14 @@ static int report(BOOL watch) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         umask(0077);
+        if (argc == 2 && !strcmp(argv[1], "--sync-announcements"))
+            return syncAnnouncements() ? 0 : 1;
+        if (argc == 2 && !strcmp(argv[1], "--sync-resets")) {
+            if (syncCodexCredits())
+                return 0;
+            fprintf(stderr, "Codex reset credit data unavailable. Check the signed-in Codex CLI.\n");
+            return 1;
+        }
         BOOL watch = NO, t3 = NO;
         for (int i = 1; i < argc; i++) {
             if (!strcmp(argv[i], "--watch"))
@@ -111,6 +129,10 @@ int main(int argc, char **argv) {
                 source = GeminiCLI;
             else if (!strcmp(argv[i], "--5h"))
                 five = YES;
+            else if (!strcmp(argv[i], "--steps"))
+                steps = YES;
+            else if (!strcmp(argv[i], "--curve"))
+                curve = YES;
             else if (!strcmp(argv[i], "--resets"))
                 resets = YES;
             else if (!strcmp(argv[i], "--t3"))
@@ -118,14 +140,18 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i], "--model") && i + 1 < argc)
                 model = [NSString stringWithUTF8String:argv[++i]];
             else {
-                puts("Usage: tusd [--claude | --gemini | --gemini-cli] [--5h] [--resets] [--models | "
+                puts("Usage: tusd [--claude | --gemini | --gemini-cli] [--5h] [--resets | --curve | "
+                     "--steps] "
+                     "[--models | "
                      "--model NAME] [--csv | --watch]\n"
+                     "       tusd --sync-announcements    Update public Codex reset dates\n"
+                     "       tusd --sync-resets    Read the current Codex reset balance\n"
                      "       tusd --t3    Export daily T3 Code model totals from its local snapshot");
                 return strcmp(argv[i], "--help") ? 2 : 0;
             }
         }
         if (t3) {
-            if (watch || source || five || resets || listModels || model.length)
+            if (watch || source || five || resets || curve || steps || listModels || model.length)
                 return 2;
             NSDictionary *summary = t3Summary();
             if (!summary.count) {
@@ -135,9 +161,10 @@ int main(int argc, char **argv) {
             printf("%s", t3CSV(summary).UTF8String);
             return 0;
         }
-        if (source == GeminiCLI && (five || resets))
+        if (source == GeminiCLI && (five || resets || curve || steps))
             return 2;
-        if (resets && (watch || listModels || model.length))
+        if (resets + curve + steps > 1 ||
+            ((resets || curve || steps) && (watch || listModels || model.length)))
             return 2;
         if (!watch || listModels)
             return report(NO);

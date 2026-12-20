@@ -5,6 +5,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#import "CodexResets.h"
 #import "Providers.h"
 typedef struct {
     Count inode, offset, mtime, size, previous, t3, birth;
@@ -282,6 +283,13 @@ NSData *logSnapshot(Provider source) {
     struct stat st;
     if (stat(t3Path().fileSystemRepresentation, &st) == 0)
         [snapshot appendBytes:&st.st_mtimespec length:sizeof st.st_mtimespec];
+    if (source == Codex) {
+        for (NSString *name in
+             @[ @"codex-reset-credits.json", @"codex-reset-labels.json", @"codex-reset-posts.json" ]) {
+            if (stat([cachePath() stringByAppendingPathComponent:name].fileSystemRepresentation, &st) == 0)
+                [snapshot appendBytes:&st.st_mtimespec length:sizeof st.st_mtimespec];
+        }
+    }
     if (source == Gemini) {
         struct stat cacheStat;
         NSString *file = [cachePath() stringByAppendingPathComponent:@"gemini-quota.json"];
@@ -303,7 +311,35 @@ static void addTokens(Hour *r, const Event *e) {
     if (e->t3)
         r->t3 += e->total;
 }
-Reports *scan(Provider source, BOOL five, ScanStats *stats) {
+// Measure token volume from the first observation of one integer threshold to the next.
+// A stale concurrent sample below the high-water mark cannot open a second interval.
+typedef struct {
+    Count previous, start, total;
+    double high;
+} StepTracker;
+static void observeStep(StepTracker *s, Event e, BOOL changed, NSMutableData *steps) {
+    s->total += e.total;
+    if (e.percent < 0 || e.percent > 100 || !isfinite(e.percent))
+        return;
+    if (!s->previous || changed || e.ms - s->previous > 1800000) {
+        *s = (StepTracker){.previous = e.ms, .high = e.percent};
+        return;
+    }
+    s->previous = e.ms;
+    if (e.percent <= s->high)
+        return;
+    if (s->start && e.ms > s->start && s->total > 0 && e.percent == s->high + 1 &&
+        floor(e.percent) == e.percent) {
+        QuotaStep row = {.from = s->start, .to = e.ms, .total = s->total, .used = (int)e.percent};
+        [steps appendBytes:&row length:sizeof row];
+    }
+    s->start = e.ms;
+    s->total = 0;
+    s->high = e.percent;
+}
+Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
+    StepTracker tracker = {0};
+    NSMutableData *measurements = steps ? [NSMutableData data] : nil;
     *stats = (ScanStats){0};
     BOOL claude = source == Claude;
     NSString *dir = [cachePath() stringByAppendingPathComponent:providerName(source)];
@@ -358,6 +394,9 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats) {
         }
         if (!e.total && e.percent < 0)
             continue;
+        BOOL changed = prev.ms && e.reset && prev.reset && llabs(e.reset - prev.reset) > 90;
+        if (steps)
+            observeStep(&tracker, e, changed, measurements);
         Count hour = e.ms / 3600000;
         if (!r || hour != r->hour) {
             Hour next = {.hour = hour, .first = -1, .last = -1};
@@ -395,11 +434,15 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats) {
             if (gap)
                 r->flags |= Partial | Single;
         }
-        if (prev.ms && e.reset && prev.reset && llabs(e.reset - prev.reset) > 90) {
+        if (changed) {
             BOOL scheduled = prev.reset >= prev.ms / 1000 && prev.reset <= e.ms / 1000;
             if (scheduled || e.percent < prev.percent) {
                 r->boundary = scheduled ? prev.reset : e.ms / 1000;
                 r->estimated = !scheduled;
+                r->priorDeadline = prev.reset;
+                r->priorSeen = prev.ms / 1000;
+                r->nextDeadline = e.reset;
+                r->origin = scheduled ? OriginScheduled : OriginUnknown;
             }
             // A reset well before this hour does not invalidate subsequent
             // within-hour changes. The first fresh reading becomes the baseline.
@@ -420,6 +463,8 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats) {
     stats->files += files;
     stats->errors += errors;
     stats->bytes += bytes;
+    if (source == Codex)
+        applyCodexOrigins(rows, five, stats);
     // The quota belongs to the account. Never assign a shared hour to one model.
     const Hour *aggregate = rows.bytes;
     for (NSMutableData *d in models.allValues) {
@@ -434,6 +479,8 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats) {
                 part[i].flags = Mixed;
         }
     }
+    if (steps)
+        *steps = measurements;
     models[@""] = rows;
     return [models copy];
 }
