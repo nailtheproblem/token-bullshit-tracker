@@ -1,10 +1,16 @@
 #import "CodexResets.h"
 #import "Curve.h"
 #import "Dashboard.h"
+#import "ScoreView.h"
+#import "TrendView.h"
 #include <sys/stat.h>
 
 @interface Controller : NSObject <NSApplicationDelegate>
 @property NSWindow *window;
+@property Control *trendWeek, *trendMonth, *trendMetric, *trendSource, *trendModel;
+@property NSArray<Control *> *trendControls;
+@property NSOperationQueue *historyQueue;
+@property NSBlockOperation *historyJob;
 @property Dashboard *view;
 @property NSView *root;
 @property NSVisualEffectView *glass;
@@ -20,6 +26,7 @@
 @property NSDictionary *summary;
 @property NSArray<Control *> *tabs;
 @property Reports *reports;
+@property Count anchorDay;
 @property NSString *model;
 @end
 @implementation Controller
@@ -33,14 +40,175 @@
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
     return YES;
 }
+- (void)loadHistory {
+    if (_view.mode != TrendsMode || _historyJob)
+        return;
+    if (!_historyQueue) {
+        _historyQueue = [NSOperationQueue new];
+        _historyQueue.maxConcurrentOperationCount = 1;
+        _historyQueue.qualityOfService = NSQualityOfServiceUtility;
+    }
+    TrendState *t = _view.trend;
+    t.loading = YES;
+    t.progress = @"Checking local files…";
+    [_view setNeedsDisplay:YES];
+    NSBlockOperation *job = [NSBlockOperation new];
+    _historyJob = job;
+    __weak NSBlockOperation *weakJob = job;
+    [job addExecutionBlock:^{
+        @autoreleasepool {
+            NSBlockOperation *task = weakJob;
+            __block double next = 0;
+            History *history = readHistory(
+                AllSources,
+                ^BOOL {
+                    return task.cancelled;
+                },
+                ^(Provider source, int files, Count bytes) {
+                    double now = NSProcessInfo.processInfo.systemUptime;
+                    if (now < next)
+                        return;
+                    next = now + .3;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (self.historyJob != task)
+                            return;
+                        t.progress = [NSString stringWithFormat:@"%@   ·   %d files   ·   %.2f GB read",
+                                                                providerTitle(source), files, bytes / 1e9];
+                        self.view.needsDisplay = YES;
+                    });
+                });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self.historyJob != task)
+                    return;
+                self.historyJob = nil;
+                t.loading = NO;
+                t.history = history;
+                t.readHour = time(NULL) / 3600;
+                t.progress = nil;
+                t.report = nil;
+                [self layout];
+            });
+        }
+    }];
+    [_historyQueue addOperation:job];
+}
+- (void)refreshAction {
+    if (_view.mode == TrendsMode)
+        [self loadHistory];
+    else
+        [self refresh];
+}
+- (void)layoutTrends {
+    TrendState *t = _view.trend;
+    [t update:_view.now];
+    _trendWeek.primary = !t.monthly;
+    _trendMonth.primary = t.monthly;
+    _trendWeek.state = !t.monthly;
+    _trendMonth.state = t.monthly;
+    _trendMetric.title = metricName(t.metric);
+    _trendSource.title = t.filter == AllSources ? @"All providers" : providerTitle(t.filter);
+    _trendModel.title = t.model.length ? t.model : @"All models";
+    for (Control *b in _trendControls) {
+        b.needsDisplay = YES;
+        b.accessibilityLabel = b.title;
+    }
+    _trendModel.enabled = t.history.series.count > 0;
+    _back.enabled = t.offset < t.report.maxOffset;
+    _latest.enabled = _next.enabled = t.offset > 0;
+    _back.toolTip = t.monthly ? @"Previous month" : @"Previous week";
+    _next.toolTip = t.monthly ? @"Following month" : @"Following week";
+    _latest.toolTip = t.monthly ? @"Current month" : @"Current week";
+    _exportButton.enabled = t.history.series.count > 0;
+    _exportButton.toolTip = @"Export totals by model, day or hour";
+    [_view update];
+    _header.needsDisplay = _sidebar.needsDisplay = YES;
+}
+- (void)changePeriod:(NSButton *)b {
+    TrendState *t = _view.trend;
+    BOOL monthly = b == _trendMonth;
+    if (t.monthly == monthly)
+        return;
+    Count hour = t.report.current.start;
+    t.monthly = monthly;
+    [t selectOffset:t.offset && hour ? MAX(0, periodOffset(_view.now, monthly, hour)) : 0];
+}
+- (void)chooseTrend:(NSMenuItem *)item {
+    TrendState *t = _view.trend;
+    if ([item.representedObject isKindOfClass:NSNumber.class]) {
+        t.metric = (TrendMetric)item.tag;
+        t.changed(NO);
+    } else
+        [t selectProvider:item.tag model:item.representedObject ?: @""];
+}
+- (void)showTrendMenu:(NSButton *)sender {
+    TrendState *t = _view.trend;
+    NSMenu *menu = [NSMenu new];
+    void (^option)(NSString *, NSInteger, id, BOOL) = ^(NSString *title, NSInteger tag, id value, BOOL on) {
+        NSMenuItem *item = [menu addItemWithTitle:title action:@selector(chooseTrend:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = tag;
+        item.representedObject = value;
+        item.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    };
+    if (sender == _trendMetric) {
+        for (TrendMetric m = TotalVolume; m <= OutputVolume; m++)
+            option(metricName(m), m, @(m), t.metric == m);
+    } else if (sender == _trendSource) {
+        option(@"All providers", AllSources, nil, t.filter == AllSources);
+        for (int p = 0; p < SourceCount; p++)
+            option(p == Gemini ? @"Gemini · Antigravity" : providerTitle(p), p, nil, t.filter == p);
+    } else {
+        option(@"All models", t.filter, @"", !t.model.length);
+        for (HistorySeries *s in t.history.series) {
+            if (t.filter != AllSources && s.source != t.filter)
+                continue;
+            NSString *title = t.filter == AllSources
+                                  ? [NSString stringWithFormat:@"%@ · %@", providerTitle(s.source), s.model]
+                                  : s.model;
+            option(title, s.source, s.model, t.filter == s.source && [s.model isEqual:t.model]);
+        }
+    }
+    [menu popUpMenuPositioningItem:nil
+                        atLocation:NSMakePoint(0, NSHeight(sender.bounds) + 3)
+                            inView:sender];
+}
 - (void)layout {
+#ifndef PREVIEW
     _view.now = time(NULL);
+#endif
+    BOOL trends = _view.mode == TrendsMode, scoring = _view.mode == IndexMode;
+    if (scoring) {
+        ScoreHistory *old = _view.scores;
+        if (!old || old.five != _view.five || old.provider != _view.source || old.failed != _view.failed ||
+            ![old.model isEqual:_model] || old.now / 3600 != _view.now / 3600 ||
+            !sameClosedReports(old.inputs, _reports, _view.now)) {
+            BOOL sameSource = old && _view.source == old.provider && _view.five == old.five;
+            Count anchor = _anchorDay;
+            if (!anchor && sameSource && _view.scoreOffset > 0 && _view.scoreOffset < (int)old.days.count)
+                anchor = old.days[_view.scoreOffset].start;
+            _anchorDay = 0;
+            _view.scores =
+                scoreHistory(_reports, _view.source, _view.five, _model, _view.now, _view.failed);
+            if (anchor) {
+                for (NSUInteger i = 0; i < _view.scores.days.count; ++i)
+                    if (_view.scores.days[i].start == anchor) {
+                        _view.scoreOffset = (int)i;
+                        break;
+                    }
+            }
+            _view.scoreOffset = MIN(_view.scoreOffset, MAX(0, (int)_view.scores.days.count - 1));
+        } else
+            old.inputs = _reports;
+    } else
+        _view.scores = nil;
+    for (Control *b in _trendControls)
+        b.hidden = !trends;
     _view.account = _reports[@""];
     BOOL models = _view.mode == ModelsMode, resets = _view.mode == ResetMode,
          curve = _view.mode == CurveMode;
     _view.data = _reports ? ((resets || curve) ? _view.account : (_reports[_model] ?: NSData.data)) : nil;
     _view.snapshot = _summary;
-    _picker.hidden = models || resets || curve;
+    _picker.hidden = models || resets || curve || trends;
     _filter.hidden = _view.mode != RateMode;
     _filter.primary = _view.ratesOnly;
     _filter.image =
@@ -48,7 +216,7 @@
                   accessibilityDescription:nil];
     _filter.state = _view.ratesOnly ? NSControlStateValueOn : NSControlStateValueOff;
     _filter.needsDisplay = YES;
-    _windowPicker.hidden = models || _view.source == GeminiCLI;
+    _windowPicker.hidden = models || trends || _view.source == GeminiCLI;
     _back.hidden = _next.hidden = _latest.hidden = models;
     _windowPicker.frame = NSMakeRect(resets || curve ? 810 : 545, 79, 108, 37);
     _windowPicker.enabled = _view.five || _view.stats.shortTerm.seen > 0;
@@ -63,13 +231,19 @@
     _picker.accessibilityLabel = _picker.title;
     for (Control *b in _tabs) {
         b.primary = b.tag == _view.mode;
-        b.enabled =
-            _view.source != GeminiCLI || (b.tag != RateMode && b.tag != ResetMode && b.tag != CurveMode);
+        b.enabled = _view.source != GeminiCLI ||
+                    (b.tag != RateMode && b.tag != ResetMode && b.tag != CurveMode && b.tag != IndexMode);
         b.needsDisplay = YES;
     }
     for (Control *b in _providers) {
-        b.primary = !models && b.tag == (_view.source == GeminiCLI ? Gemini : _view.source);
+        NSInteger selected = trends ? _view.trend.filter : _view.source;
+        b.primary = !models && b.tag == (selected == GeminiCLI ? Gemini : selected);
         b.needsDisplay = YES;
+    }
+    if (trends) {
+        _origin.hidden = _post.hidden = YES;
+        [self layoutTrends];
+        return;
     }
     NSData *events = boundaries(_view.account);
     NSInteger n = events.length / sizeof(Boundary);
@@ -110,6 +284,17 @@
         _next.toolTip = @"Newer quota cycle";
         _latest.toolTip = @"Latest quota cycle";
     }
+    if (scoring) {
+        _next.enabled = _latest.enabled = _view.scoreOffset > 0;
+        _back.enabled = _view.scoreOffset + 1 < (int)_view.scores.days.count;
+        _back.toolTip = @"Previous active day";
+        _next.toolTip = @"Next active day";
+        _latest.toolTip = @"Latest active day";
+        _exportButton.enabled = _view.scores.days.count > 0;
+        _exportButton.toolTip = @"Export daily scores or their hourly evidence";
+        _header.needsDisplay = _sidebar.needsDisplay = YES;
+        return;
+    }
     _header.needsDisplay = _sidebar.needsDisplay = YES;
     _exportButton.enabled = curve    ? _view.cycles.length > 0
                             : models ? [_summary[@"daily"] count] > 0
@@ -121,13 +306,22 @@
                                      : @"Export hourly usage";
 }
 - (void)showTab:(NSButton *)button {
+    if (button.tag != TrendsMode && _view.mode == TrendsMode) {
+        [_historyJob cancel];
+        _historyJob = nil;
+        _view.trend.loading = NO;
+        _view.trend.history = nil;
+        _view.trend.report = nil;
+    }
     _view.mode = button.tag;
+    if (_view.mode == TrendsMode)
+        [self loadHistory];
     [self layout];
     [_view scrollPoint:NSZeroPoint];
 }
 - (void)selectSource:(Provider)source model:(NSString *)model {
-    if (![_model isEqual:model])
-        _view.activeOffset = 0;
+    if (![_model isEqual:model] || _view.source != source)
+        _view.scoreOffset = _view.activeOffset = 0;
     _model = model;
     if (_view.source != source) {
         _view.source = source;
@@ -145,6 +339,10 @@
     [self layout];
 }
 - (void)selectProvider:(NSButton *)b {
+    if (_view.mode == TrendsMode) {
+        [_view.trend selectProvider:b.tag model:@""];
+        return;
+    }
     if (_view.mode == ModelsMode)
         _view.mode = UsageMode;
     [self selectSource:b.tag model:@""];
@@ -158,6 +356,7 @@
 }
 - (void)toggleWindow:(id)sender {
     _view.five = !_view.five;
+    _view.scoreOffset = 0;
     _view.resetIndex = 0;
     _view.cycleIndex = -1;
     [_view scrollPoint:NSZeroPoint];
@@ -294,7 +493,13 @@
     });
 }
 - (void)move:(NSButton *)b {
-    if (_view.mode == CurveMode)
+    if (_view.mode == TrendsMode) {
+        [_view.trend selectOffset:b.tag ? MAX(0, _view.trend.offset + (int)b.tag) : 0];
+        return;
+    }
+    if (_view.mode == IndexMode)
+        _view.scoreOffset = b.tag ? MAX(0, _view.scoreOffset + (int)b.tag) : 0;
+    else if (_view.mode == CurveMode)
         _view.cycleIndex = b.tag ? MAX(0, _view.cycleIndex + (int)b.tag) : 0;
     else if (_view.mode == ResetMode)
         _view.resetIndex = b.tag ? MAX(0, _view.resetIndex + (int)b.tag) : 0;
@@ -311,13 +516,19 @@
     NSSavePanel *p = [NSSavePanel savePanel];
     BOOL models = _view.mode == ModelsMode, resets = _view.mode == ResetMode,
          curve = _view.mode == CurveMode;
-    if (curve && ![sender isKindOfClass:NSMenuItem.class]) {
+    BOOL trends = _view.mode == TrendsMode;
+    BOOL scoring = _view.mode == IndexMode;
+    if ((curve || trends || scoring) && ![sender isKindOfClass:NSMenuItem.class]) {
         NSMenu *menu = [NSMenu new];
-        for (NSString *name in @[ @"Usage bands", @"Observed 1 pp intervals", @"Hourly evidence" ]) {
+        NSArray *options =
+            scoring  ? @[ @"Daily index", @"Hourly evidence" ]
+            : trends ? @[ @"Provider and model totals", @"Daily comparison", @"Hourly comparison" ]
+                     : @[ @"Usage bands", @"Observed 1 pp intervals", @"Hourly evidence" ];
+        for (NSString *name in options) {
             NSMenuItem *item = [menu addItemWithTitle:name action:@selector(save:) keyEquivalent:@""];
             item.target = self;
             item.tag = menu.numberOfItems;
-            if (item.tag == 2 && !_view.steps.length)
+            if (curve && item.tag == 2 && !_view.steps.length)
                 item.action = NULL;
         }
         [menu popUpMenuPositioningItem:nil
@@ -327,12 +538,16 @@
     }
     BOOL steps = curve && [sender isKindOfClass:NSMenuItem.class] && [sender tag] == 2;
     BOOL evidence = curve && [sender isKindOfClass:NSMenuItem.class] && [sender tag] == 3;
-    NSString *contents = evidence ? csv(_view.account, _view.five)
-                         : steps  ? stepCSV(_view.steps)
-                         : curve  ? curveCSV(_view.cycles)
-                         : models ? t3CSV(_view.snapshot)
-                         : resets ? resetCSV(_view.account, _view.now)
-                                  : csv(_view.data, _view.five);
+    TrendDetail detail = trends ? (TrendDetail)([sender tag] - 1) : PeriodDetail;
+    BOOL scoreEvidence = scoring && [sender tag] == 2;
+    NSString *contents = scoring    ? scoreCSV(_view.scores, scoreEvidence)
+                         : trends   ? trendCSV(_view.trend.report, detail)
+                         : evidence ? csv(_view.account, _view.five)
+                         : steps    ? stepCSV(_view.steps)
+                         : curve    ? curveCSV(_view.cycles)
+                         : models   ? t3CSV(_view.snapshot)
+                         : resets   ? resetCSV(_view.account, _view.now)
+                                    : csv(_view.data, _view.five);
     p.nameFieldStringValue = models
                                  ? @"t3-models.csv"
                                  : [NSString stringWithFormat:@"%@-%@-%@.csv", providerName(_view.source),
@@ -342,6 +557,15 @@
                                                               : resets ? @"resets"
                                                               : curve  ? @"curve"
                                                                        : @"usage"];
+    if (scoring)
+        p.nameFieldStringValue =
+            [NSString stringWithFormat:@"%@-%@-index%@.csv", providerName(_view.source),
+                                       _view.five ? @"5h" : @"weekly", scoreEvidence ? @"-evidence" : @""];
+    if (trends)
+        p.nameFieldStringValue =
+            [NSString stringWithFormat:@"usage-%@-%@-%@.csv", _view.trend.monthly ? @"month" : @"week",
+                                       stamp(_view.trend.report.current.start * 3600, @"yyyy-MM-dd"),
+                                       @[ @"models", @"days", @"hours" ][detail]];
     [p beginSheetModalForWindow:_window
               completionHandler:^(NSModalResponse result) {
                   if (result != NSModalResponseOK)
@@ -419,7 +643,7 @@
              tip:@"Refresh usage"
             rect:NSMakeRect(743, 21, 38, 37)
             kind:ActionButton
-          action:@selector(refresh)
+          action:@selector(refreshAction)
              tag:0];
     _exportButton = [self button:@"Export CSV"
                           symbol:@"arrow.down.to.line"
@@ -437,6 +661,62 @@
                     action:@selector(toggleFilter:)
                        tag:0];
     __weak Controller *weakController = self;
+    _view.trend = [TrendState new];
+    _view.trend.changed = ^(BOOL scroll) {
+        Controller *controller = weakController;
+        controller.view.trend.report = nil;
+        controller.view.trend.pointer = NSZeroPoint;
+        [controller layout];
+        if (scroll)
+            [controller.view scrollPoint:NSZeroPoint];
+    };
+    _trendSource = [self button:@""
+                         symbol:@"square.stack.3d.up"
+                            tip:@"Filter by provider"
+                           rect:NSMakeRect(335, 21, 170, 37)
+                           kind:ModelButton
+                         action:@selector(showTrendMenu:)
+                            tag:0];
+    _trendModel = [self button:@""
+                        symbol:@"cube"
+                           tip:@"Filter by model"
+                          rect:NSMakeRect(511, 21, 224, 37)
+                          kind:ModelButton
+                        action:@selector(showTrendMenu:)
+                           tag:0];
+    _trendWeek = [self button:@"Weekly"
+                       symbol:nil
+                          tip:@"Weeks starting Monday"
+                         rect:NSMakeRect(530, 79, 74, 37)
+                         kind:FilterButton
+                       action:@selector(changePeriod:)
+                          tag:0];
+    _trendMonth = [self button:@"Monthly"
+                        symbol:nil
+                           tip:@"Calendar months"
+                          rect:NSMakeRect(609, 79, 81, 37)
+                          kind:FilterButton
+                        action:@selector(changePeriod:)
+                           tag:1];
+    _trendMetric = [self button:@""
+                         symbol:@"slider.horizontal.3"
+                            tip:@"Select token component"
+                           rect:NSMakeRect(696, 79, 222, 37)
+                           kind:ModelButton
+                         action:@selector(showTrendMenu:)
+                            tag:0];
+    _trendControls = @[ _trendWeek, _trendMonth, _trendMetric, _trendSource, _trendModel ];
+    _view.selectScore = ^(int offset, NSString *model) {
+        Controller *controller = weakController;
+        if (model != nil && controller.view.scores.days.count) {
+            controller.anchorDay = controller.view.scores.days[offset].start;
+            controller.model = model;
+        }
+        controller.view.scorePointer = NSZeroPoint;
+        controller.view.scoreOffset = offset;
+        [controller layout];
+        [controller.view scrollPoint:NSZeroPoint];
+    };
     _view.openReset = ^(Count at) {
         Controller *controller = weakController;
         NSData *b = boundaries(controller.view.account);
@@ -472,7 +752,7 @@
         Control *b = [self button:providerTitle(i)
                            symbol:nil
                               tip:providerTitle(i)
-                             rect:NSMakeRect(13, 370 + 42 * i, SidebarWidth - 26, 40)
+                             rect:NSMakeRect(13, 440 + 42 * i, SidebarWidth - 26, 40)
                              kind:ProviderButton
                            action:@selector(selectProvider:)
                               tag:i];
@@ -488,17 +768,20 @@
         [providers addObject:b];
     }
     _providers = providers;
-    NSArray *titles = @[ @"Overview", @"Tokens / 1 pp", @"T3 models", @"Reset history", @"Quota analysis" ];
+    NSArray *titles = @[
+        @"Overview", @"Tokens / 1 pp", @"T3 models", @"Reset history", @"Quota analysis", @"Usage trends",
+        @"Bullshit Index"
+    ];
     NSArray *icons = @[
         @"square.grid.2x2", @"chart.bar", @"square.stack.3d.up", @"clock.arrow.circlepath",
-        @"chart.xyaxis.line"
+        @"chart.xyaxis.line", @"chart.bar.xaxis", @"gauge"
     ];
-    for (int i = 0; i < 5; i++) {
-        int row = (int[]){0, 1, 4, 3, 2}[i];
+    for (int i = 0; i < 7; i++) {
+        int row = (int[]){0, 3, 6, 5, 4, 2, 1}[i];
         Control *tab = [self button:titles[i]
                              symbol:icons[i]
                                 tip:titles[i]
-                               rect:NSMakeRect(13, 104 + 42 * row, SidebarWidth - 26, 40)
+                               rect:NSMakeRect(13, 104 + 40 * row, SidebarWidth - 26, 38)
                                kind:NavigationButton
                              action:@selector(showTab:)
                                 tag:i];
@@ -555,7 +838,7 @@
 }
 - (void)constrainWidth {
     CGFloat width = Width + (_compact ? RailWidth : SidebarWidth);
-    _window.contentMinSize = NSMakeSize(Width + RailWidth, 510);
+    _window.contentMinSize = NSMakeSize(Width + RailWidth, 580);
     _window.contentMaxSize =
         NSMakeSize(Width + SidebarWidth, HeaderHeight + TableY + 24 * RowHeight + 82 - BodyTop);
     NSRect frame = _window.frame;
@@ -564,7 +847,7 @@
     if (NSWidth(visible) > 0)
         frame.origin.x = MAX(NSMinX(visible), MIN(NSMaxX(visible) - width, NSMinX(frame)));
     [_window setFrame:frame display:YES];
-    _window.contentMinSize = NSMakeSize(width, 510);
+    _window.contentMinSize = NSMakeSize(width, 580);
     _window.contentMaxSize = NSMakeSize(width, _window.contentMaxSize.height);
     [self positionPanels];
 }
@@ -581,6 +864,12 @@
     }
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"ShowCurve"])
         _view.mode = CurveMode;
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"ShowIndex"])
+        _view.mode = IndexMode;
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"ShowTrends"]) {
+        _view.mode = TrendsMode;
+        [self loadHistory];
+    }
     NSRect screen = NSScreen.mainScreen.visibleFrame;
     CGFloat height = MIN(816, NSHeight(screen) - 32);
     _compact = [NSUserDefaults.standardUserDefaults boolForKey:@"CompactSidebar"] ||
@@ -613,6 +902,9 @@
     [NSTimer scheduledTimerWithTimeInterval:60
                                     repeats:YES
                                       block:^(NSTimer *timer) {
+                                          if (self.view.mode == TrendsMode &&
+                                              self.view.trend.readHour != time(NULL) / 3600)
+                                              [self loadHistory];
                                           [self layout];
                                           if (self.view.source == Codex)
                                               monitorCodexCredits(self.view.stats, ^{
@@ -636,7 +928,8 @@ int main(int argc, char **argv) {
         item.submenu = menu;
         [menu addItemWithTitle:@"Toggle Sidebar" action:@selector(toggleSidebar:) keyEquivalent:@"\\"]
             .target = controller;
-        [menu addItemWithTitle:@"Refresh" action:@selector(refresh) keyEquivalent:@"r"].target = controller;
+        [menu addItemWithTitle:@"Refresh" action:@selector(refreshAction) keyEquivalent:@"r"].target =
+            controller;
         [menu addItemWithTitle:@"Export CSV…" action:@selector(save:) keyEquivalent:@"s"].target =
             controller;
         [menu addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];

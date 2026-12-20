@@ -1,4 +1,4 @@
-"""End-to-end tests with synthetic Codex session files only."""
+"""End-to-end tests using synthetic local logs and mock provider CLIs."""
 import csv
 import io
 import json
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 
-CLI = Path(__file__).resolve().parents[1] / "build" / "tusd"
+CLI = Path(__file__).resolve().parents[1] / "build" / "tbd"
 
 
 def sample(hm, used, cumulative, tokens=100, reset=1800000000, window="primary"):
@@ -48,9 +48,9 @@ class ScanTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = dict(os.environ, CODEX_HOME=tmp.name, CLAUDE_CONFIG_DIR=tmp.name,
-                        TUSD_T3_SUMMARY=str(self.root / "summary.json"), TUSD_CACHE=str(self.root / "cache"))
-        self.env.update(TUSD_RESET_FEED="off", TUSD_CODEX=str(self.root / "mock-codex"), TUSD_PROVIDER_LOGS=str(self.root / "provider"), TUSD_GEMINI_HOME=tmp.name,
-                        TUSD_GEMINI_CACHE=str(self.root / "agy.json"), TUSD_AGY=str(self.root / "mock-agy"))
+                        TBD_T3_SUMMARY=str(self.root / "summary.json"), TBD_CACHE=str(self.root / "cache"))
+        self.env.update(TBD_RESET_FEED="off", TBD_CODEX=str(self.root / "mock-codex"), TBD_PROVIDER_LOGS=str(self.root / "provider"), TBD_GEMINI_HOME=tmp.name,
+                        TBD_GEMINI_CACHE=str(self.root / "agy.json"), TBD_AGY=str(self.root / "mock-agy"))
         self.log = self.root / "sessions" / "test.jsonl"
         self.log.parent.mkdir()
         self.archive = self.root / "archived_sessions"
@@ -241,6 +241,222 @@ class ScanTest(unittest.TestCase):
         text = subprocess.check_output([CLI, *args], env=self.env, text=True, stderr=subprocess.PIPE)
         return list(csv.DictReader(io.StringIO(text)))
 
+    def test_index_end_to_end_and_independent_checker(self):
+        from datetime import datetime, timedelta, timezone
+        import sys
+        first = datetime(2026, 1, 1, 0, tzinfo=timezone.utc)
+        self.append({"type": "turn_context", "payload": {"model": "alpha"}})
+        cumulative = percent = 0
+        for day in range(4):
+            for hour in range(4):
+                for minute in [1, 10, 18]:
+                    percent += (1 + (day == 3)) if minute == 18 else 0
+                    cumulative += 100
+                    event = sample("00:00", percent, cumulative)
+                    when = first + timedelta(days=day, hours=hour, minutes=minute)
+                    event["timestamp"] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    self.append(event)
+        result = self.rows("--index")
+        self.assertEqual(len(result), 4)
+        today = result[0]
+        self.assertEqual((today["level"], today["status"], today["scored_hours"]), ("3", "Measured", "4"))
+        self.assertEqual([float(today[k]) for k in ("score", "expected_pp", "observed_pp")], [50, 4, 8])
+        self.assertEqual(today["rounding_status"], "Inconclusive")
+        self.assertTrue(all(r["score"] == r["rounding_status"] == "" for r in result[1:]))
+        self.assertEqual(self.rows("--index", "--model", "alpha")[0]["score"], today["score"])
+        hours = self.rows("--index-evidence")
+        self.assertEqual(len(hours), 16)
+        self.assertEqual(sum(int(r["matched_tokens"]) for r in hours), 3200)
+        verify = CLI.parents[1] / "tools" / "verify_index.py"
+        index, evidence = self.root / "daily.csv", self.root / "index-hours.csv"
+        for path, rows in ((index, result), (evidence, hours)):
+            with path.open("w", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+        command = [sys.executable, verify, index, evidence]
+        subprocess.run(command, capture_output=True, check=True)
+        reference = index.read_text()
+        index.write_text(reference.replace("Inconclusive", "Level holds", 1))
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        index.write_text(reference.replace(",50.0000000000,3,", ",51.0000000000,3,", 1))
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def test_index_rejects_conflicting_modes_and_mixed_hours(self):
+        self.append({"type": "turn_context", "payload": {"model": "A"}},
+                    sample("01:01", 1, 100), sample("01:02", 2, 200),
+                    {"type": "turn_context", "payload": {"model": "B"}}, sample("01:04", 3, 300))
+        row, = self.rows("--index")
+        self.assertEqual((row["status"], row["score"]), ("No aligned single-model hours", ""))
+        self.assertEqual(self.rows("--index-evidence")[0]["model"], "")
+        for arg in ("--index-evidence", "--watch", "--gemini-cli", "--week", "--curve", "--models"):
+            self.assertEqual(subprocess.run([CLI, "--index", arg], env=self.env,
+                                             capture_output=True).returncode, 2)
+
+    def test_legacy_environment_opt_out_and_new_precedence(self):
+        new = self.root / "cache"
+        old = self.root / "old"
+        self.env["TUSD_CACHE"] = str(old)
+        self.append(sample("01:00", 1, 200))
+        self.assertEqual(self.scan()[0]["total"], "100")
+        self.assertTrue(new.exists())
+        self.assertFalse(old.exists())
+        del self.env["TBD_CACHE"]
+        self.assertEqual(self.scan()[0]["total"], "100")
+        self.assertTrue(old.exists())
+
+    def trends(self, *extra):
+        return self.rows("--month", "--period", "2026-01-05", *extra)
+
+    def test_trends_match_closed_periods_and_kst_days(self):
+        prior = sample("00:00", 2, 100, tokens=200)
+        prior["timestamp"] = "2025-12-01T06:00:00.000Z"
+        midnight = sample("00:00", 2, 300, tokens=300)
+        midnight["timestamp"] = "2025-12-31T15:00:00Z"
+        self.append({"type": "turn_context", "payload": {"model": "A"}}, prior,
+                    midnight, sample("00:00", 2, 300, tokens=300),
+                    {"type": "turn_context", "payload": {"model": "B"}},
+                    sample("00:01", 2, 400), sample("00:02", 0, 500))
+        rows = self.trends()
+        total = rows[0]
+        self.assertEqual((total["start_kst"], total["end_exclusive_kst"]),
+                         ("2026-01-01 00:00", "2026-02-01 00:00"))
+        self.assertEqual([total[k] for k in ["total", "prior_total", "events", "delta"]],
+                         ["500", "200", "3", "300"])
+        self.assertEqual(float(total["change_percent"]), 150)
+        self.assertAlmostEqual(float(total["per_24h"]), 500 / 31, places=5)
+        self.assertEqual([r["scope"] for r in rows], ["selection", "provider", "model", "model"])
+        self.assertEqual([r["model"] for r in rows[2:]], ["A", "B"])
+        self.assertEqual([r["delta"] for r in rows[2:]], ["100", ""])
+        model = self.trends("--codex", "--model", "A", "--metric", "uncached")[0]
+        self.assertEqual((model["value"], model["delta"], model["total"]), ("240", "100", "300"))
+        days = self.trends("--daily")
+        hours = self.trends("--hourly")
+        self.assertEqual((len(days), len(hours)), (31, 744))
+        self.assertEqual((days[0]["value"], hours[0]["value"], hours[9]["value"]), ("500", "300", "200"))
+        self.assertEqual((days[1]["value"], days[1]["delta"]), ("", ""))
+        week = self.rows("--week", "--period", "2026-01-01")[0]
+        self.assertEqual((week["start_kst"], week["value"]), ("2025-12-29 00:00", "500"))
+        weekly = self.rows("--week")
+        self.assertEqual(sum(r["scope"] == "selection" for r in weekly), 12)
+
+    def test_trends_waits_for_another_indexer(self):
+        import fcntl
+        self.append(sample("01:00", 0, 100))
+        self.trends("--codex")
+        lock, = (self.root / "cache").glob("history-*.sqlite3.lock")
+        args = [CLI, "--month", "--period", "2026-01-05", "--codex"]
+        with lock.open("r+") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            with subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True) as proc:
+                try:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        proc.wait(timeout=0.2)
+                    self.append(sample("01:15", 0, 200))
+                finally:
+                    fcntl.flock(stream, fcntl.LOCK_UN)
+                out, err = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertEqual(next(csv.DictReader(io.StringIO(out)))["value"], "200")
+
+    def test_trends_index_append_move_rewrite_and_deletion(self):
+        self.append(sample("01:00", 0, 100))
+        self.assertEqual(self.trends("--codex")[0]["value"], "100")
+        args = [CLI, "--month", "--period", "2026-01-05", "--codex"]
+        run = subprocess.run(args, check=True, text=True, env=self.env, capture_output=True)
+        self.assertIn("1 files, 0 log bytes read", run.stderr)
+        line = json.dumps(sample("01:10", 0, 200))
+        with self.log.open("a") as f:
+            f.write(line[:-8])
+        self.assertEqual(self.trends()[0]["total"], "100")
+        with self.log.open("a") as f:
+            print(line[-8:], file=f)
+        self.assertEqual(self.trends()[0]["total"], "200")
+        moved = self.archive / self.log.name
+        self.log.rename(moved)
+        self.log.write_bytes(moved.read_bytes())
+        self.assertEqual(self.trends()[0]["total"], "200")
+        moved.unlink()
+        self.assertEqual(self.trends()[0]["total"], "200")
+        self.log.write_text(json.dumps(sample("04:00", 2, 999, tokens=500)) + "\n" + " "*2048 + "\n")
+        self.assertEqual(self.trends()[0]["total"], "500")
+        self.log.write_text(json.dumps(sample("05:00", 5, 100)) + "\n")
+        self.assertEqual(self.trends()[0]["total"], "100")
+        self.log.unlink()
+        result = self.trends()
+        self.assertEqual((len(result), result[0]["value"], result[0]["change_percent"]), (1, "", ""))
+
+    def test_trends_dedup_old_claude_logs_and_reselect_winner(self):
+        path = self.root / "projects" / "a.jsonl"
+        path.parent.mkdir()
+        copy = path.with_name("b.jsonl")
+        event = {"timestamp": "2026-01-01T01:32:00Z", "type": "assistant", "requestId": "rq-1",
+                 "message": {"id": "msg-1", "model": "A", "usage": {"input_tokens": 2,
+                             "cache_creation_input_tokens": 4, "cache_read_input_tokens": 40,
+                             "output_tokens": 14}}}
+        early = dict(event, timestamp="2026-01-01T00:02:00Z")
+        self.append(event, early, early, path=path)
+        self.append(dict(event, timestamp="2026-01-01T02:00:00Z"), path=copy)
+        for log in [path, copy]:
+            os.utime(log, (1672527600, 1672527600))
+        self.assertEqual(self.rows("--claude"), [])
+        total = self.trends("--claude")[0]
+        self.assertEqual((total["total"], total["input_and_writes"], total["events"]), ("60", "6", "1"))
+        self.assertEqual(self.trends("--hourly")[9]["value"], "60")
+        path.unlink()
+        hourly = self.trends("--hourly")
+        self.assertEqual((hourly[9]["value"], hourly[11]["value"]), ("", "60"))
+        self.append(early, path=copy)
+        hourly = self.trends("--hourly")
+        self.assertEqual((hourly[9]["value"], hourly[11]["value"]), ("60", ""))
+
+    def test_trends_source_isolation_and_no_provider_calls(self):
+        self.append(sample("05:00", 1, 100))
+        script = self.root / "mock-agy"
+        marker = self.root / "invoked"
+        script.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+        script.chmod(0o700)
+        self.env["TBD_CODEX"] = str(script)
+        row = [1767243600000, 0, 1, 20, 50, 5, 30, 12, "one"]
+        (self.root / "agy.json").write_text(json.dumps({"version": 1, "strings": ["gemini-test"],
+                                               "databases": {"db": {"c": [row, row]}}}))
+        folder = self.root / "tmp" / "repo" / "chats"
+        folder.mkdir(parents=True)
+        message = {"type": "gemini", "timestamp": "2026-01-02T05:10:00Z", "model": "gemini-test",
+                   "tokens": {"input": 22, "cached": 12, "output": 5, "thoughts": 10, "total": 37}}
+        (folder / "session-one.json").write_text(json.dumps({"messages": [message]}))
+        summary = {"readAt": "2026-01-02T00:00:00Z", "buckets": [
+            {"day": "2026-01-01", "provider": "codex", "model": "A", "totals": {"outputTokens": 9999}}]}
+        (self.root / "summary.json").write_text(json.dumps({"entries": [{"summary": summary}]}))
+        totals = self.trends()
+        self.assertEqual(totals[0]["total"], "242")
+        self.assertEqual([r["total"] for r in totals if r["scope"] == "provider"], ["100", "105", "37"])
+        self.assertEqual(self.trends("--gemini-cli", "--model", "gemini-test")[0]["total"], "37")
+        self.assertFalse(marker.exists())
+
+    def test_trends_unknown_gaps_invalid_counters_and_csv_safety(self):
+        invalid = sample("01:00", 1, 400)
+        invalid["payload"]["info"]["last_token_usage"]["cached_input_tokens"] = 1000
+        self.append({"type": "turn_context", "payload": {"model": '=model,"x"'}},
+                    sample("01:05", 1, 100), invalid, {"type": "user", "text": "EXCLUDE_MY_PROMPT"})
+        row = self.trends()[-1]
+        self.assertEqual((row["model"], row["total"], row["prior_total"], row["change_percent"]),
+                         ("\'=model,\"x\"", "100", "", ""))
+        for file in (self.root / "cache").glob("history*"):
+            self.assertNotIn(b"EXCLUDE_MY_PROMPT", file.read_bytes())
+            self.assertNotIn(bytes(str(self.root), "utf8"), file.read_bytes())
+        self.assertEqual(self.rows("--month", "--period", "2026-02-02")[0]["change_percent"], "")
+
+    def test_trends_invalid_requests(self):
+        for args in [("--week", "--month"), ("--week", "--curve"), ("--month", "--t3"),
+                     ("--month", "--hourly", "--daily"), ("--week", "--watch"),
+                     ("--period", "2026-01-01"), ("--month", "--period", "2026-02-30"),
+                     ("--month", "--period", "2035-01-01"), ("--month", "--metric", "cost"),
+                     ("--month", "--claude", "--codex"), ("--week", "--model", "missing")]:
+            result = subprocess.run([CLI, *args], capture_output=True, env=self.env)
+            self.assertEqual(result.returncode, 2, args)
+
     def test_model_switch_mixed_hours_and_cached_context(self):
         self.append({"type": "turn_context", "payload": {"model": "model-A"}},
                     sample("01:01", 11, 100), sample("01:15", 12, 200))
@@ -301,7 +517,7 @@ class ScanTest(unittest.TestCase):
 
     def test_t3_snapshot_is_separate(self):
         path = self.root / "summary.json"
-        self.env["TUSD_T3_SUMMARY"] = str(path)
+        self.env["TBD_T3_SUMMARY"] = str(path)
         summary = {"readAt": "2026-01-02T00:00:00Z", "buckets": [
             {"day": "2026-01-01", "provider": "antigravity", "model": "example-gemini",
              "sourcePath": "/private/example", "totals": {"uncachedInputTokens": 5,
@@ -379,7 +595,7 @@ class ScanTest(unittest.TestCase):
         record = [int(time.time()*1000), 0, 1, 20, 50, 0, 30, 12, "id"]
         cache.write_text(json.dumps({"version": 1, "strings": ["gemini-test"],
                                     "databases": {"db": {"c": [record, record]}}}))
-        self.env.update(TUSD_AGY=str(script), TUSD_GEMINI_CACHE=str(cache))
+        self.env.update(TBD_AGY=str(script), TBD_GEMINI_CACHE=str(cache))
         result = self.rows("--gemini")
         self.assertEqual(sum(int(row["total"]) for row in result), 100)
         self.assertEqual(result[-1]["weekly_end"], "17")
@@ -450,7 +666,7 @@ class ScanTest(unittest.TestCase):
         from datetime import datetime, timezone
         t = int(datetime(2026, 1, 1, 3, 20, tzinfo=timezone.utc).timestamp())
         self.append(sample("03:01", 60, 100), sample("03:20", 0, 200, reset=1800300000))
-        cache = Path(self.env["TUSD_CACHE"])
+        cache = Path(self.env["TBD_CACHE"])
         cache.mkdir(exist_ok=True)
         a = dict(time=t-60, weekly=1800000001, account="A", count=1, available={"x": t+10000})
         b = dict(time=t+60, weekly=1800300000, account="A", count=0, available={})
@@ -488,7 +704,7 @@ class ScanTest(unittest.TestCase):
             "rateLimitResetCredits": {"availableCount": 1, "credits": [
                 {"id": "credit-private", "resetType": "codexRateLimits",
                  "expiresAt": None, "status": "available"}]}}}
-        script = Path(self.env["TUSD_CODEX"])
+        script = Path(self.env["TBD_CODEX"])
         script.write_text("""#!/usr/bin/env python3
 import json, sys
 assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
@@ -498,7 +714,7 @@ print({!r}, flush=True)
 """.format(json.dumps(reply)))
         script.chmod(0o700)
         subprocess.run([CLI, "--sync-resets"], check=True, env=self.env, timeout=15)
-        raw = (Path(self.env["TUSD_CACHE"]) / "codex-reset-credits.json").read_text()
+        raw = (Path(self.env["TBD_CACHE"]) / "codex-reset-credits.json").read_text()
         self.assertNotIn("private", raw)
         entry, = json.loads(raw)
         self.assertEqual(entry["count"], 1)

@@ -1,7 +1,7 @@
 #pragma once
 #import <AppKit/AppKit.h>
 
-static NSString *const product = @"Token usage shitting detector";
+static NSString *const product = @"Token BS Detector";
 static NSColor *rgb(unsigned hex) {
     return [NSColor colorWithSRGBRed:((hex >> 16) & 255) / 255.
                                green:((hex >> 8) & 255) / 255.

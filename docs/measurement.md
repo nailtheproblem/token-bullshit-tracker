@@ -46,13 +46,71 @@ The bounds may include unattainable combinations. They provide no probability or
 
 The default cycle is the most recent one with positive measured change in both halves. The count of comparable cycles makes this selection visible. Hours within a cycle share endpoints, workload and account state. A valid prospective test would fix the threshold, workload, model, reasoning, speed, cache policy and observation rules in advance, isolate account activity and replicate across separate cycles. Treating every hour or percentage point as an independent trial would overstate the evidence.
 
+## Bullshit Index
+
+The index describes the positive excess in **observed** quota drain relative to a personal, historical reference. The estimate is conditional on this Mac’s logs. Neither the score nor its colour is a calibrated risk or a statistical test. All thresholds below are fixed product choices. They do not come from provider pricing.
+
+### Matching
+
+1. Select one provider, one account quota window and optionally a model. The app cannot detect every account switch. A day starts at midnight KST. Score only closed hours from that day. The latest day can be incomplete. Reject hours without positive matched tokens, a valid pair of time-ordered endpoints and one known model responsible for all of that hour’s local activity. Apply the [observation rules](#observation-rules), retaining valid flat intervals and flagged recoveries. A reset within an hour disqualifies it.
+2. For each model, pool the target hours. Use only the tokens inside the comparable measurement intervals. Let **T** be their total, **C** the cache reads and **Y** the output. Compute two shares **u = (T − C) / T** and **v = Y / T**. The first includes output and cache writes. Compare each earlier hour from that same model to these pooled shares. No observations from the target day or the future enter the reference.
+3. The candidate must fall in the preceding 28 KST calendar days. Its **u** must be within 0.05 of the target and its **v** within 0.01. Each larger share must be at most twice its smaller counterpart. Thus a zero share matches only zero. The native implementation compares cross-products using 128-bit integers. These limits reduce large changes in cache and output mix, including at very high cache shares. Reasoning intensity, task type and other provider-specific weights remain uncontrolled.
+4. Retain a model if the candidate set contains **at least 12 hours across at least 3 distinct days with at least 5 pp in total**. This is a support rule on pooled exposure. A zero-change hour can qualify. The rule can select faster-draining references, especially with short histories. Models without support are excluded from both sides of the comparison. Model labels come from the logs and can change across versions.
+
+### Calculation
+
+For each retained model *m*, take its prior total change **Pₘ** divided by its prior matched tokens **Nₘ**. Multiply that rate by the target matched tokens **Tₘ**. Sum to obtain **E**. The observed amount **O** is the sum of target changes over exactly those models and hours. This weights each rate by the day’s actual work and avoids averaging hourly ratios.
+
+| Output | Definition |
+| --- | --- |
+| Expected pp | E = Σₘ Tₘ × Pₘ / Nₘ |
+| Observed pp | O = Σₘ Σₕ (endₘₕ − startₘₕ) |
+| Relative drain | 100 × (O / E − 1) |
+| Bullshit Index | 100 × max(0, 1 − E / O) if O > 0, otherwise 0 |
+| Coverage | 100 × Σₘ Tₘ / all local tokens in the selected closed hours |
+
+The coverage denominator includes unmatched tokens, mixed hours and unsupported models within the selection. Require **at least 3 scored target hours**, **at least 50% coverage** and **E ≥ 3 pp**. A failed source scan prevents a score. These gates depend on available work and expected exposure, so a quiet quota reading alone never disqualifies a day. An unscored day carries a reason and empty score fields.
+
+For E = 6 and O = 12 the relative drain is +100%, and the index is 50. For E = 6 and O = 4 the relative drain is −33.33%, and the index is zero. Multiplying every token count by the same positive factor leaves rates times volume, shares and the score unchanged. Above the reference, the index increases monotonically with **O / E**. At scores 20, 40, 60 and 80 the drain multiples are 1.25, 5/3, 2.5 and 5. The score approaches 100 as the ratio grows. The display rounds after calculation. To make comparisons stable at floating-point boundaries, the native code and verifier allow 10⁻⁹ pp at the 5 pp and 3 pp eligibility cutoffs. An index within 10⁻¹⁰ of a multiple of 20 snaps to that boundary. The hourly evidence export preserves the original double-precision quota readings with 17 significant digits.
+
+### Sensitivity checks
+
+The following checks hold the model set and candidate assignment fixed. The sample gates apply to the original estimate. The checks do not establish causation, forecast future usage or provide confidence intervals.
+
+- **Rounding.** Apply the [endpoint scenario](#rounding-sensitivity) separately to each model’s target and reference pool. If the sum is *p* across *k* disjoint runs, use [max(0, p − k), p + k]. Sum target endpoints to get Oₗ and Oₕ. Weight the reference endpoints by Tₘ / Nₘ and sum to get Eₗ and Eₕ. Evaluate the index at (Oₗ, Eₕ) and (Oₕ, Eₗ). The conditional envelope can be loose if separate pools share endpoints. It ignores latency, missing usage, selection changes and other rounding rules.
+- **Omit one day.** Remove each represented prior date in turn from all models, recompute the pooled reference rates and display the smallest and largest resulting scores. This shows sensitivity to individual reference days. It leaves target work fixed.
+- **Recovered dips.** Remove every flagged reversal from both target and reference pools. Recalculate exposure and observed drain. Omit this check if any retained model loses its target, its reference volume or positive reference consumption.
+- **Cache reads.** Subtract matched cache reads from the target and reference token totals in each model. Recompute E and keep O fixed. Omit the result if a denominator or target volume vanishes.
+
+The daily CSV separates the point estimate (`score` and `level`) from the rounding check (`rounding_status`). A zero score has **No excess** at the observed values. For a positive score, a lower bound of zero yields **Inconclusive**. A positive lower bound in a lower band yields **Lower level possible**. Otherwise **Level holds** means at least the point estimate’s level survives this check. An unrated day leaves all three fields empty.
+
+For instance, with E = 3 pp, O = 4 pp and one continuous target run, the score is 25. The target alone could be as low as 3 pp under the rounding scenario. The index could therefore be zero, and the display marks the result **Inconclusive**.
+
+The reference can adapt to a prolonged change over time. Quota samples and endpoint rounding can be correlated. Some providers retain far less than 28 days of evidence. The Claude quota path has 168 hourly buckets even if the separate usage index contains older token counts.
+
+## Calendar totals
+
+**Usage trends** uses raw local token increments within half-open KST calendar periods [start, end). Weeks start Monday at 00:00. The open hour is excluded. At 10:37 Wednesday the week contains 58 completed clock hours, matched with the first 58 hours of the preceding week. For an open month, the prior boundary is capped at the end of the prior month. If the elapsed hours exceed that month’s length, the app suppresses the aggregate delta and percentage. Completed months compare full calendar totals even if their day counts differ.
+
+**Change** uses A − B and 100 × (A − B) / B, where A is current volume and B the previous volume. A comparison needs observations on both sides. A zero prior value leaves the percentage blank. A component can be zero in a recorded event. Missing activity has no value. **Tokens / 24 h** is 24 × volume / elapsed hours. This includes idle time and is not a projection of the final total. Missing or rotated logs can bias both totals and pace. A source beginning partway through a period can appear as an increase in cross-provider totals.
+
+All tokens equal uncached input and cache writes plus cache reads plus output. Gemini CLI uses the residual of its reported total after input, so this column can include thought and tool tokens. The history reader rejects inconsistent components. The counts include tokens without a quota sample, including during resets and shared hours. T3 snapshot totals stay separate. The [local data rules](guide.md#local-data) describe retention, duplicate handling and file limits. Providers can tokenise the same text differently. The combined total is useful as a local activity measure and has no common billing unit.
+
 ## Verification
+
+In **Bullshit Index**, export **Daily index** and **Hourly evidence** with identical settings. The two files must cover the same completed hours. The independent Python checker reconstructs each model’s eligible peer set, gates, expected drain, score, band and sensitivity checks with exact rational arithmetic. It starts from the recorded hourly inputs and cannot verify missing logs, provider metering, reset markers or original model attribution.
+
+```sh
+tbd --index > index.csv
+tbd --index-evidence > index-hours.csv
+python3 tools/verify_index.py index.csv index-hours.csv
+```
 
 In **Quota analysis**, export **Hourly evidence** and **Usage bands** for the same provider, window and snapshot. The command-line equivalents for the default weekly Codex window are below. Keep the files private.
 
 ```sh
-tusd --csv > hours.csv
-tusd --curve > bands.csv
+tbd --csv > hours.csv
+tbd --curve > bands.csv
 python3 tools/verify.py hours.csv bands.csv
 python3 tools/verify.py hours.csv bands.csv --codex-home "${CODEX_HOME:-$HOME/.codex}"
 ```

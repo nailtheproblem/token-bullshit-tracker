@@ -1,15 +1,18 @@
 #import "Dashboard.h"
 #import "CodexResets.h"
 #import "Curve.h"
+#import "Drawing.h"
+#import "ScoreView.h"
+#import "TrendView.h"
 
-static NSString *fmt(NSString *format, ...) {
+NSString *fmt(NSString *format, ...) {
     va_list args;
     va_start(args, format);
     NSString *s = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
     return s;
 }
-static NSString *number(Count value) {
+NSString *number(Count value) {
     static NSNumberFormatter *nf;
     if (!nf) {
         nf = [NSNumberFormatter new];
@@ -18,7 +21,7 @@ static NSString *number(Count value) {
     }
     return [nf stringFromNumber:@(value)];
 }
-static NSString *shortNumber(Count n) {
+NSString *shortNumber(Count n) {
     if (n >= 1000000000)
         return fmt(@"%.2fB", n / 1e9);
     if (n >= 1000000)
@@ -35,11 +38,11 @@ static NSString *pct(double n) {
 static NSString *rateLabel(double rate) {
     return isfinite(rate) ? shortNumber(llround(rate)) : @"—";
 }
-static NSString *deltaLabel(double delta) {
+NSString *deltaLabel(double delta) {
     return isfinite(delta) ? fmt(@"%+.1f%%", delta) : @"—";
 }
-static void label(NSString *s, CGFloat x, CGFloat y, CGFloat width, CGFloat size, NSColor *color, BOOL bold,
-                  BOOL right) {
+void label(NSString *s, CGFloat x, CGFloat y, CGFloat width, CGFloat size, NSColor *color, BOOL bold,
+           BOOL right) {
     NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
     ps.alignment = right ? NSTextAlignmentRight : NSTextAlignmentLeft;
     ps.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -53,7 +56,7 @@ static void label(NSString *s, CGFloat x, CGFloat y, CGFloat width, CGFloat size
             NSParagraphStyleAttributeName : ps
         }];
 }
-static void rule(CGFloat x, CGFloat y, CGFloat w, CGFloat h) {
+void rule(CGFloat x, CGFloat y, CGFloat w, CGFloat h) {
     [Border setFill];
     NSRectFill(NSMakeRect(x, y, w, h));
 }
@@ -83,11 +86,11 @@ static void symbol(NSImage *image, NSPoint center, CGFloat size, NSColor *color)
     CGContextEndTransparencyLayer(ctx);
     [NSGraphicsContext restoreGraphicsState];
 }
-static void glyph(NSString *name, CGFloat x, CGFloat y, CGFloat size, NSColor *color) {
+void glyph(NSString *name, CGFloat x, CGFloat y, CGFloat size, NSColor *color) {
     symbol([NSImage imageWithSystemSymbolName:name accessibilityDescription:nil], NSMakePoint(x, y), size,
            color);
 }
-static void panel(NSRect rect) {
+void panel(NSRect rect) {
     rounded(NSInsetRect(rect, .5, .5), 15, Panel, Border);
 }
 static void meter(CGFloat x, CGFloat y, CGFloat w, double percentage) {
@@ -264,25 +267,36 @@ static void providerIcon(Provider p, NSImage *image, CGFloat x, CGFloat y) {
               fraction:1
         respectFlipped:YES
                  hints:@{NSImageHintInterpolation : @(NSImageInterpolationHigh)}];
-    if (!rail) {
-        label(@"Token usage", 67, 47, 138, 15, Ink, YES, NO);
-        label(@"shitting detector", 67, 65, 138, 15, Ink, YES, NO);
-    }
+    if (!rail)
+        label(product, 65, 56, w - 73, 14.5, Ink, YES, NO);
     [White(.085) setFill];
-    NSRectFillUsingOperation(NSMakeRect(22, 325, w - 44, 1), NSCompositingOperationSourceOver);
+    NSRectFillUsingOperation(NSMakeRect(22, 395, w - 44, 1), NSCompositingOperationSourceOver);
     if (rail)
         return;
-    label(@"Providers", 26, 340, 150, 13, Muted, YES, NO);
+    label(@"Providers", 26, 410, 150, 13, Muted, YES, NO);
     Dashboard *d = self.dashboard;
-    if (d.mode == ModelsMode || h < 576)
+    if (d.mode == ModelsMode || h < 646)
         return;
+    if (d.mode == TrendsMode) {
+        TrendState *t = d.trend;
+        if (!t.history || h < 680)
+            return;
+        rule(22, h - 123, w - 44, 1);
+        label(@"Local history", 23, h - 105, 160, 14, Ink, YES, NO);
+        label(fmt(@"%@ files · %@ models", number(t.history.files), number(t.history.series.count)), 23,
+              h - 79, w - 46, 12, Muted, NO, NO);
+        label(t.history.firstHour ? fmt(@"Since %@", stamp(t.history.firstHour * 3600, @"MMM d, yyyy"))
+                                  : @"No recorded activity",
+              23, h - 57, w - 46, 12, Muted, NO, NO);
+        return;
+    }
     if (d.source == GeminiCLI) {
         glyph(@"terminal", 31, h - 39, 14, Muted);
         label(@"Local tokens only", 49, h - 47, 158, 13, Muted, NO, NO);
         return;
     }
     Reading readings[] = {d.stats.weekly, d.stats.shortTerm};
-    BOOL detail = h >= 699;
+    BOOL detail = h >= 769;
     CGFloat y = h - (detail ? 182 : 65);
     [White(.085) setFill];
     NSRectFillUsingOperation(NSMakeRect(22, y, w - 44, 1), NSCompositingOperationSourceOver);
@@ -322,10 +336,12 @@ static void providerIcon(Provider p, NSImage *image, CGFloat x, CGFloat y) {
     Dashboard *d = self.dashboard;
     BOOL models = d.mode == ModelsMode, resets = d.mode == ResetMode;
     rule(68, 30, 1, 19);
-    NSString *title =
-        @[ @"Overview", @"Tokens / 1 pp", @"T3 models", @"Reset history", @"Quota analysis" ][d.mode];
+    NSString *title = @[
+        @"Overview", @"Tokens / 1 pp", @"T3 models", @"Reset history", @"Quota analysis", @"Usage trends",
+        @"Bullshit Index"
+    ][d.mode];
     CGFloat x = 87;
-    if (!models) {
+    if (!models && d.mode != TrendsMode) {
         NSString *provider = providerTitle(d.source);
         CGFloat width =
             ceil([provider sizeWithAttributes:@{
@@ -476,6 +492,10 @@ static NSString *scenarioLabel(Range r) {
     return -1;
 }
 - (void)resetCursorRects {
+    if (_mode == TrendsMode)
+        [self trendCursors];
+    if (_mode == IndexMode)
+        [self scoreCursors];
     if (_mode == RateMode)
         for (int i = 0; i < active.count; i++)
             if (active.markers[i].at) {
@@ -487,6 +507,14 @@ static NSString *scenarioLabel(Range r) {
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     p.y += BodyTop;
+    if (_mode == TrendsMode) {
+        [self trendClick:p];
+        return;
+    }
+    if (_mode == IndexMode) {
+        [self scoreClick:p];
+        return;
+    }
     int index = [self markerAt:p];
     if (index >= 0 && _openReset)
         _openReset(active.markers[index].at);
@@ -518,6 +546,16 @@ static NSString *scenarioLabel(Range r) {
         return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     p.y += BodyTop;
+    if (_mode == IndexMode) {
+        _scorePointer = p;
+        self.needsDisplay = YES;
+        return;
+    }
+    if (_mode == TrendsMode) {
+        _trend.pointer = p;
+        self.needsDisplay = YES;
+        return;
+    }
     if (_mode == CurveMode) {
         [self trackCurve:p];
         return;
@@ -532,12 +570,20 @@ static NSString *scenarioLabel(Range r) {
     }
 }
 - (void)mouseExited:(NSEvent *)e {
+    _trend.pointer = _scorePointer = NSZeroPoint;
     hover = -1;
     self.needsDisplay = YES;
 }
 - (void)update {
     if (!self.now)
         self.now = time(NULL);
+    if (_mode == TrendsMode || _mode == IndexMode) {
+        CGFloat height = _mode == TrendsMode ? self.trendHeight : self.scoreHeight;
+        [self setFrameSize:NSMakeSize(Width, height - BodyTop)];
+        [self.window invalidateCursorRectsForView:self];
+        self.needsDisplay = YES;
+        return;
+    }
     end = self.now / 3600 + 1 - 24 * _offset;
     start = end - 24;
     BOOL keepHint = hover >= 0 && _mode == CurveMode && trace != nil;
@@ -648,6 +694,10 @@ static NSString *scenarioLabel(Range r) {
     return active.pages;
 }
 - (NSString *)dateRange {
+    if (_mode == TrendsMode)
+        return self.trendRange;
+    if (_mode == IndexMode)
+        return self.scoreRange;
     if (_mode == ModelsMode)
         return _snapshot.count ? fmt(@"%@ – %@", _snapshot[@"since"], _snapshot[@"until"])
                                : @"T3 Code snapshot";
@@ -1558,7 +1608,11 @@ static NSString *scenarioLabel(Range r) {
     NSAffineTransform *transform = [NSAffineTransform transform];
     [transform translateXBy:0 yBy:-BodyTop];
     [transform concat];
-    if (_mode == CurveMode)
+    if (_mode == TrendsMode)
+        [self drawTrends];
+    else if (_mode == IndexMode)
+        [self drawScore];
+    else if (_mode == CurveMode)
         [self drawCurve];
     else if (_mode == ResetMode)
         [self drawResets];

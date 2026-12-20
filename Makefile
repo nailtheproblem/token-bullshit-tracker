@@ -1,23 +1,27 @@
 CC = xcrun clang
 FLAGS = -Os -fobjc-arc -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=12.0
-CORE = src/Curve.m src/CodexResets.m src/Providers.m src/Reset.m src/Usage.m src/Watch.m src/T3.m
-GUI = src/App.m src/Dashboard.m
-HEADERS = src/Providers.h src/CodexResets.h src/Curve.h src/Dashboard.h src/Style.h src/Usage.h
-APP = Token usage shitting detector.app
+CORE = src/BullshitIndex.m src/History.m src/Trends.m src/Curve.m src/CodexResets.m src/Providers.m src/Reset.m src/Usage.m src/Watch.m src/T3.m
+GUI = src/App.m src/Dashboard.m src/TrendView.m src/ScoreView.m
+HEADERS = src/ScoreView.h src/BullshitIndex.h src/Drawing.h src/TrendView.h src/History.h src/Trends.h src/LogReader.h src/Providers.h src/CodexResets.h src/Curve.h src/Dashboard.h src/Style.h src/Usage.h
+APP = Token BS Detector.app
 APPDIR = $(HOME)/Applications
 BINDIR = $(HOME)/.local/bin
 
-.PHONY: all app install clean test preview
-all: app build/tusd
+.PHONY: all app install clean test preview package
+all: app build/tbd
 
 build:
 	mkdir -p build
 
-build/tusd: $(CORE) src/Usage.h src/Providers.h src/CodexResets.h src/Curve.h src/CLI.m | build
-	$(CC) $(FLAGS) -framework Foundation -framework CoreServices $(CORE) src/CLI.m -o $@
+build/universal/Detector build/universal/tbd: ARCH_FLAGS = -arch arm64 -arch x86_64
 
-build/Detector: $(CORE) $(GUI) $(HEADERS) | build
-	$(CC) $(FLAGS) -framework AppKit -framework CoreServices $(CORE) $(GUI) -o $@
+build/tbd build/universal/tbd: $(CORE) $(HEADERS) src/CLI.m Makefile | build
+	mkdir -p $(@D)
+	$(CC) $(FLAGS) $(ARCH_FLAGS) -framework Foundation -framework CoreServices -lsqlite3 $(CORE) src/CLI.m -o $@
+
+build/Detector build/universal/Detector: $(CORE) $(GUI) $(HEADERS) Makefile | build
+	mkdir -p $(@D)
+	$(CC) $(FLAGS) $(ARCH_FLAGS) -framework AppKit -framework CoreServices -lsqlite3 $(CORE) $(GUI) -o $@
 
 build/Icon.icns: tools/Icon.m assets/detector.png | build
 	mkdir -p build/Icon.iconset
@@ -37,18 +41,29 @@ app: build/Detector build/Icon.icns assets/OpenAI-Blossom-White.svg
 install: all
 	mkdir -p "$(APPDIR)" "$(BINDIR)"
 	ditto "build/$(APP)" "$(APPDIR)/$(APP)"
-	install -m755 build/tusd "$(BINDIR)/tusd"
+	install -m755 build/tbd "$(BINDIR)/tbd"
+
+package: build/universal/Detector build/universal/tbd build/Icon.icns
+	bash tools/package.sh "$(APP)"
 
 preview: build/Icon.icns assets/OpenAI-Blossom-White.svg tools/Preview.m $(CORE) $(GUI) $(HEADERS) | build
 	mkdir -p docs
-	$(CC) $(FLAGS) -framework AppKit -framework CoreServices $(CORE) src/Dashboard.m tools/Preview.m -o build/preview
+	$(CC) $(FLAGS) -framework AppKit -framework CoreServices -lsqlite3 $(CORE) src/Dashboard.m src/TrendView.m src/ScoreView.m tools/Preview.m -o build/preview
 	./build/preview
 
-build/check-hours: tests/ActivePage.m $(CORE) src/Usage.h src/Providers.h src/CodexResets.h src/Curve.h | build
-	$(CC) $(FLAGS) -framework Foundation -framework CoreServices $(CORE) tests/ActivePage.m -o $@
+build/check-hours: tests/ActivePage.m $(CORE) $(HEADERS) | build
+	$(CC) $(FLAGS) -framework Foundation -framework CoreServices -lsqlite3 $(CORE) tests/ActivePage.m -o $@
 
-test: build/tusd build/check-hours
+build/check-trends: tests/Trends.m $(CORE) $(HEADERS) Makefile | build
+	$(CC) $(FLAGS) -framework Foundation -framework CoreServices -lsqlite3 $(CORE) tests/Trends.m -o $@
+
+build/check-index: tests/Index.m $(CORE) $(HEADERS) Makefile | build
+	$(CC) $(FLAGS) -framework Foundation -framework CoreServices -lsqlite3 $(CORE) tests/Index.m -o $@
+
+test: build/tbd build/check-hours build/check-trends build/check-index
 	./build/check-hours
+	./build/check-trends
+	./build/check-index
 	python3 tests/test.py
 
 clean:

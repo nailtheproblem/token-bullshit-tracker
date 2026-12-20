@@ -6,7 +6,9 @@ Use the macOS app or the terminal watcher to compare local token counts with cha
 
 | Task | Where to start |
 | --- | --- |
-| Set up the app or CLI | [Install](#install) · [Uninstall](#uninstall) |
+| Set up the app or CLI | [Install](#install) · [Upgrading](#upgrading) · [Uninstall](#uninstall) |
+| Compare a day with similar work | [Bullshit Index](#bullshit-index) · [Scoring rules](measurement.md#bullshit-index) |
+| Inspect weekly, monthly or model changes | [Usage trends](#usage-trends) |
 | Check an unusual hour | [Compare hourly usage](#compare-hourly-usage) · [Interpret the readings](#interpret-the-readings) |
 | Check consumption across a cycle | [Quota analysis](#quota-analysis) · [Verify the CSV exports](measurement.md#verification) |
 | Inspect a reset | [Compare resets](#compare-resets) · [Codex reset sources](#codex-reset-sources) |
@@ -15,16 +17,45 @@ Use the macOS app or the terminal watcher to compare local token counts with cha
 
 ## Install
 
-Requires macOS 12 or later and the Xcode Command Line Tools. The app uses Objective-C, AppKit, Foundation and FSEvents. Local reports use the system frameworks. Live Gemini quota requires an installed, signed-in Antigravity CLI.
+[Download the universal ZIP](https://github.com/nailtheproblem/token-bullshit-detector/releases/latest/download/Token-Bullshit-Detector-macOS-universal.zip) for macOS 12 or later. The same app runs on Apple silicon and Intel Macs. It uses AppKit, Foundation and FSEvents. Live Gemini quota requires a signed-in Antigravity CLI.
+
+1. Unzip the download. Quit any older copy of the app before replacing it.
+2. Drag **Token BS Detector** into **Applications** and open it from there. The ZIP includes the terminal watcher inside the app.
+3. Select a provider. Existing local logs appear after the first scan. [Check the data sources](#local-data) if any readings are missing.
+
+The release has an ad hoc signature and no Apple notarization. If macOS cannot verify the developer, review [Apple’s advice](https://support.apple.com/en-us/102445). Only for a verified download you trust, the app-specific **Open Anyway** option may be available under **System Settings → Privacy & Security** after the first launch attempt. If macOS reports damage or malware, stop and discard the download.
+
+### Upgrading
+
+If you used **Token usage shitting detector**, quit the old app and stop any `tusd --watch` process first. The renamed app has a different bundle identifier, so macOS can otherwise run both versions at once.
+
+On first use, the new app or `tbd` moves the previous default cache at `~/Library/Caches/io.github.token-usage-shitting-detector/v3` to `~/Library/Caches/io.github.token-bullshit-detector/v3`. This preserves reset annotations, credit samples and quota evidence. If the move fails, the app continues to use the old folder when available. An explicit `TBD_CACHE` or legacy `TUSD_CACHE` setting bypasses migration.
+
+If **both** folders already contain a v3 cache, the new one takes precedence and the two histories stay separate. Back up both before changing either. You can open the old one by setting `TBD_CACHE` to its full v3 path. After checking your history in the new app, remove the old app and any standalone `~/.local/bin/tusd` that belonged to it. Update shell scripts to use `tbd`.
+
+### Verify the download
+
+Save the ZIP and its [SHA-256 checksum](https://github.com/nailtheproblem/token-bullshit-detector/releases/latest/download/Token-Bullshit-Detector-macOS-universal.zip.sha256) from the [same release](https://github.com/nailtheproblem/token-bullshit-detector/releases/latest) in Downloads. Keep the filenames unchanged and run this in Terminal.
 
 ```sh
-git clone https://github.com/nailtheproblem/token-usage-shitting-detector.git
-cd token-usage-shitting-detector
-make install
-open "$HOME/Applications/Token usage shitting detector.app"
+cd "$HOME/Downloads"
+shasum -a 256 -c Token-Bullshit-Detector-macOS-universal.zip.sha256
 ```
 
-Quit a running copy before installing an update. The build signs the app locally. Installation writes the app to `~/Applications` and the CLI to `~/.local/bin/tusd`. To build without installing, run `make` and open the app in `build/`. Both executables read the same local cache. Running either one is sufficient.
+Look for `OK` beside the archive name. A match checks that the ZIP agrees with the published checksum. It does not verify the publisher’s identity.
+
+### Build from source
+
+Install the Xcode Command Line Tools to build locally.
+
+```sh
+git clone https://github.com/nailtheproblem/token-bullshit-detector.git
+cd token-bullshit-detector
+make install
+open "$HOME/Applications/Token BS Detector.app"
+```
+
+Quit a running copy before installing an update. The build signs the app locally. Installation writes the app to `~/Applications` and the CLI to `~/.local/bin/tbd`. To build without installing, run `make` and open the app in `build/`. Both executables read the same local cache. Running either one is sufficient.
 
 ## Compare hourly usage
 
@@ -57,6 +88,49 @@ The arrows move by 24 clock hours in **Overview**. In **Tokens / 1 pp**, each pa
 - Purple lines mark account resets, including resets that occur between displayed hours. A tilde marks an approximate time. Hover for details or click a marker to open **Reset history**. When several resets fall in one gap, the marker opens the most recent one. Use the arrows to inspect earlier resets.
 
 **Export CSV** saves the selected report across all available hours. Each quota reading belongs to its account. Single-model reports omit changes during hours shared by multiple models.
+
+## Bullshit Index
+
+Select **Bullshit Index** in the sidebar. The dial compares one active KST day with up to 28 earlier calendar days for the same provider and quota window. For the current day, the cutoff is the start of the current hour. Use the arrows for older or newer active days. **Latest** returns to the last day with completed activity, even if it has no score.
+
+![The five-colour gauge with daily scores, checks and per-model references](index.png)
+
+The **Quota drain** panel compares the provider’s reported change in percentage points (pp) with a model-adjusted estimate for the matched work. The signed percentage in that panel measures the change relative to the expected amount. The dial measures the excess as a share of the observed amount. For example, 10 pp expected and 15 pp observed gives +50% drain and an index of 33.3.
+
+| Level | Score | Observed drain relative to expected |
+| --- | --- | --- |
+| 1 · Low | 0 to under 20 | Under 1.25×, including all decreases |
+| 2 · Elevated | 20 to under 40 | 1.25× to under 5/3× |
+| 3 · High | 40 to under 60 | 5/3× to under 2.5× |
+| 4 · Very high | 60 to under 80 | 2.5× to under 5× |
+| 5 · Extreme | 80 to 100 | 5× or more |
+
+The colours mark display ranges, with the lower boundary included. **Unrated** means the comparison could not meet the sample rules. Its dial has no needle and the daily bar shows a dash. A green zero means observed drain was at or below the reference.
+
+The needle shows the point estimate. **Inconclusive** means a positive estimate could fall to zero if each quota reading was rounded by up to 0.5 pp. **Lower level possible** means the excess remains positive under that assumption, but the level could fall. Both use muted colours. The daily CSV keeps the estimated level and reports the rounding result separately in `rounding_status`.
+
+- **Daily index** shows up to 14 active days. Hover for the value or the reason a score is missing. Select a day to inspect it. A violet arrow identifies a day containing a reset. Read **Reset history** for the boundary and its evidence.
+- **Sample coverage** counts the matched tokens used for scoring as a share of all logged tokens in the selection. Each model needs at least 12 similar prior hours on three days with 5 pp consumed across those hours. A day must retain at least three hours, half the local tokens and 3 expected pp.
+- **Sensitivity checks** shows how far the score could move under a rounding assumption, when omitting each prior day in turn, after excluding recovered dips and after removing cache reads. A dash means that calculation lacks comparable data. A range that includes zero is compatible with no excess under that check.
+- **Model references** shows which models had enough comparable earlier work. Select a row to narrow the view to that model, then select it again to return to all models. **Export CSV** offers the daily report and the hourly inputs for the selected provider, window and model.
+
+No score is a probability of overcharging. A large value can result from unobserved usage on another device, delayed updates or a different workload. Read the [matching rules and equations](measurement.md#bullshit-index) and [verify the exports](measurement.md#verification).
+
+## Usage trends
+
+**Usage trends** compares logged token volume. The initial view covers all providers and the current calendar month. **Weekly** starts on Monday in KST. **Monthly** follows the calendar. Select a provider or a model in the header. These filters leave the live quota selection intact.
+
+![Monthly totals, daily comparisons, token mix, model changes and a weekday activity grid](trends.png)
+
+- The first two cards show recorded totals for the selected period and the preceding period. **Change** uses the prior period as its denominator. **Tokens / 24 h** divides by elapsed clock time, including idle hours. A blank change can mean missing records, zero prior volume, a source error or unequal elapsed periods.
+- **Daily comparison** pairs the same day number or weekday. Select a day to compare its 24 clock hours. **All days** returns to the period. The 12-period strip shows each period’s actual total, including the incomplete current period. Hover for exact values or select a period to change the report.
+- **Token mix** always shows all tokens in the current provider and model selection. Select a row to filter the report by that component, or use the metric menu. **Excluding cache reads** still includes cache writes.
+- **Usage by model** lists each provider and model separately. **Current only** and **Prior only** indicate one-sided activity. The percentage bar is the model’s share of the current selection. **Activity by hour** sums the selected metric for each weekday and hour, with Monday at the top. The peak is the largest individual clock hour.
+- **Export CSV** offers a breakdown by provider and model, by day or by hour. The selection, provider and model rows describe the same volume at different levels. Sum only one level. The component counts stay visible even when the selected metric changes.
+
+The first visit indexes available Codex and Claude logs in the background. During a large scan, the app saves a checkpoint at a file boundary after at least 128 MiB of new reads. Leaving the tab cancels the scan. Work since the last checkpoint is repeated on the next visit. Once a scan finishes, later visits read just the changes. If the app and CLI index the same provider at once, the second waits for the first. You can still switch views or stop the CLI with <kbd>Control</kbd> + <kbd>C</kbd>. Refresh reloads the history. The active view also updates after a clock hour closes. The historical reader makes no provider requests. Live monitoring can continue independently.
+
+The T3 summary stays in **T3 models**. A provider may appear in both views with different retention periods. The trend chart never adds the T3 summary to session totals. See the [calendar and coverage rules](measurement.md#calendar-totals).
 
 ## Quota analysis
 
@@ -104,7 +178,7 @@ The app and watcher periodically fetch the [public Codex Resets feed](https://co
 
 In **Reset history**, use the source menu on an early reset to record **Banked reset**, **OpenAI reset** or **Other**. **No manual use** records that the user did not redeem a credit personally and preserves the inferred source. **Automatic** clears the annotation. These choices stay in the local cache. **View post** opens the matching public announcement.
 
-Set `TUSD_RESET_FEED=off` to disable public requests and `TUSD_CODEX=off` to disable balance queries, or set `TUSD_CODEX` to an absolute path to a trusted Codex CLI. Existing cache entries remain available. One-shot local Codex reports run offline.
+Set `TBD_RESET_FEED=off` to disable public requests and `TBD_CODEX=off` to disable balance queries, or set `TBD_CODEX` to an absolute path to a trusted Codex CLI. Existing cache entries remain available. One-shot local Codex reports run offline.
 
 ## Model summary
 
@@ -114,43 +188,58 @@ Set `TUSD_RESET_FEED=off` to disable public requests and `TUSD_CODEX=off` to dis
 
 ## Terminal
 
-Use `~/.local/bin/tusd` if the install directory is outside the shell search path. Replace `MODEL_NAME` with a name from the corresponding model list.
+For the downloaded app, make the bundled command available in the current Terminal session with this line. Adjust the path if you moved the app elsewhere.
+
+```sh
+export PATH="/Applications/Token BS Detector.app/Contents/MacOS:$PATH"
+```
+
+For a source installation, use `~/.local/bin/tbd` if the install directory is outside the shell search path. Replace `MODEL_NAME` with a name from the corresponding model list.
 
 | Command | Purpose |
 | --- | --- |
-| `tusd --help` | List CLI options |
-| `tusd --watch` | Follow Codex activity in the terminal |
-| `tusd --models` | List recorded Codex models |
-| `tusd --model MODEL_NAME --watch` | Follow one model until Control-C |
-| `tusd --claude --models` | List recent Claude Code models |
-| `tusd --claude --watch` | Follow Claude Code |
-| `tusd --claude --5h` | Five-hour Claude quota and local tokens |
-| `tusd --gemini --watch` | Sample Antigravity Gemini quota and cache totals |
-| `tusd --gemini-cli` | Standalone Gemini CLI session totals |
-| `tusd --curve` | Compare halves and 10% bands across quota cycles |
-| `tusd --steps` | Export observed 1 pp intervals |
-| `tusd --resets` | Compare Codex resets |
-| `tusd --sync-resets` | Read the current Codex balance into the local cache |
-| `tusd --sync-announcements` | Fetch the public Codex reset feed |
-| `tusd --claude --resets` | Compare Claude weekly resets |
-| `tusd --csv > usage.csv` | Hourly Codex counts and ratios |
-| `tusd --t3 > models.csv` | T3 Code daily totals by provider and model |
+| `tbd --help` | List CLI options |
+| `tbd --watch` | Follow Codex activity in the terminal |
+| `tbd --models` | List recorded Codex models |
+| `tbd --model MODEL_NAME --watch` | Follow one model until Control-C |
+| `tbd --claude --models` | List recent Claude Code models |
+| `tbd --claude --watch` | Follow Claude Code |
+| `tbd --claude --5h` | Five-hour Claude quota and local tokens |
+| `tbd --gemini --watch` | Sample Antigravity Gemini quota and cache totals |
+| `tbd --gemini-cli` | Standalone Gemini CLI session totals |
+| `tbd --index` | Daily index for Codex weekly quota |
+| `tbd --index-evidence` | Closed hourly inputs to the index |
+| `tbd --claude --5h --index` | Claude five-hour index, if enough readings exist |
+| `tbd --week` | Last 12 calendar weeks including the current week, all sources and models |
+| `tbd --month --codex` | Last 12 calendar months for Codex |
+| `tbd --month --period 2026-01-04 --daily` | January 2026 by day |
+| `tbd --week --period 2026-01-04 --hourly --metric output` | Output by hour for the week containing that date |
+| `tbd --curve` | Compare halves and 10% bands across quota cycles |
+| `tbd --steps` | Export observed 1 pp intervals |
+| `tbd --resets` | Compare Codex resets |
+| `tbd --sync-resets` | Read the current Codex balance into the local cache |
+| `tbd --sync-announcements` | Fetch the public Codex reset feed |
+| `tbd --claude --resets` | Compare Claude weekly resets |
+| `tbd --csv > usage.csv` | Hourly Codex counts and ratios |
+| `tbd --t3 > models.csv` | T3 Code daily totals by provider and model |
 
 The watcher shows the latest 12 active hours. Scan statistics go to standard error. Live hourly timestamps use Korea Standard Time (UTC+9). The snapshot uses the calendar days recorded by T3 Code. Closing the app stops its watcher.
+
+For trends, `--period YYYY-MM-DD` selects one KST week or month containing that date. `--daily` and `--hourly` default to the current period. Choose `--metric total`, `uncached` (excluding cache reads), `input` (including writes), `cache` or `output`. Use a provider flag and `--model NAME` to narrow the selection. The index accepts a quota provider, an optional `--5h` window and an optional model. Both index CSVs must use the same settings and hour cutoff.
 
 ## Network settings
 
 To monitor local Codex logs without querying the Codex CLI or the announcement feed, start the watcher with both checks disabled.
 
 ```sh
-TUSD_CODEX=off TUSD_RESET_FEED=off ~/.local/bin/tusd --watch
+TBD_CODEX=off TBD_RESET_FEED=off tbd --watch
 ```
 
-For the app, quit any running copy and start the installed executable from Terminal. The settings apply to this launch. Selecting Antigravity can still run the Gemini quota check.
+For the app, quit any running copy and start the installed executable from Terminal. For a source build, replace `/Applications` with `$HOME/Applications`. The settings apply to this launch. Selecting Antigravity can still run the Gemini quota check.
 
 ```sh
-TUSD_CODEX=off TUSD_RESET_FEED=off \
-  "$HOME/Applications/Token usage shitting detector.app/Contents/MacOS/Detector"
+TBD_CODEX=off TBD_RESET_FEED=off \
+  "/Applications/Token BS Detector.app/Contents/MacOS/Detector"
 ```
 
 ## Interpret the readings
@@ -179,27 +268,31 @@ The scanner reads newline-terminated JSONL records in `$CODEX_HOME/sessions` and
 
 Claude Code uses `$CLAUDE_CONFIG_DIR/projects`, defaulting to `~/.claude/projects`. The scanner deduplicates assistant records by message and request ID and recognizes the `t3-code` entrypoint. Live data is independent of the T3 snapshot.
 
-Only the most recent 168 hourly buckets of Claude activity are scanned. The quota source is decoded, incoming `rate_limit_event` records in `~/.t3/userdata/logs/provider/events.*.log*` (override with `TUSD_PROVIDER_LOGS`). The reader uses `unifiedWindows` utilization and deadlines. A missing or rotated log can leave token history without quota readings.
+The live Claude and index views cover the most recent 168 hourly buckets. **Usage trends** reads all available Claude project logs. The quota source is decoded, incoming `rate_limit_event` records in `~/.t3/userdata/logs/provider/events.*.log*` (override with `TBD_PROVIDER_LOGS`). The reader uses `unifiedWindows` utilization and deadlines. A missing or rotated log can leave token history without quota readings.
 
-Gemini runs `agy usage --json` on selection and samples roughly every five minutes while monitored. The installed CLI handles login and may contact Google. The app reads only the Gemini group, converts remaining fractions to percent used and saves up to 10,080 samples in its cache. No historical quota is inferred from token logs. Set `TUSD_AGY` to the absolute path of a trusted CLI if it is outside the default installation paths.
+Gemini runs `agy usage --json` on selection and samples roughly every five minutes while monitored. The installed CLI handles login and may contact Google. The app reads only the Gemini group, converts remaining fractions to percent used and saves up to 10,080 samples in its cache. No historical quota is inferred from token logs. Set `TBD_AGY` to the absolute path of a trusted CLI if it is outside the default installation paths.
 
-Hourly Antigravity tokens come from T3 Code's optional `usage-antigravity-cache-v1.json` file in `~/.t3/userdata` (override with `TUSD_GEMINI_CACHE`). Matching generation IDs are deduplicated. This local snapshot can lag the CLI quota and may include other Antigravity installations. Gemini CLI sessions use `~/.gemini/tmp/*/chats/session-*.json` or JSONL (override the Gemini home with `TUSD_GEMINI_HOME`). Files above 16 MiB are skipped. Opening the Gemini CLI view jumps to its most recent local activity.
+Hourly Antigravity tokens come from T3 Code's optional `usage-antigravity-cache-v1.json` file in `~/.t3/userdata` (override with `TBD_GEMINI_CACHE`). Matching generation IDs are deduplicated. This local snapshot can lag the CLI quota and may include other Antigravity installations. Gemini CLI sessions use `~/.gemini/tmp/*/chats/session-*.json` or JSONL (override the Gemini home with `TBD_GEMINI_HOME`). Files above 16 MiB are skipped. Opening the Gemini CLI view jumps to its most recent local activity.
 
-The optional T3 view reads the latest summary in `~/.t3/userdata/usage-summary-cache-v1.json` or the file named by `TUSD_T3_SUMMARY`. Cache format changes can affect compatibility. The app ignores source paths and pricing data.
+The optional T3 view reads the latest summary in `~/.t3/userdata/usage-summary-cache-v1.json` or the file named by `TBD_T3_SUMMARY`. Cache format changes can affect compatibility. The app ignores source paths and pricing data.
 
 The first Codex or Claude scan reads the logs in bounded chunks. Later scans resume from a saved byte offset, merge cached usage events and process appended lines. FSEvents batches changes over a few seconds. A metadata check every five seconds catches writes that do not trigger a fresh notification, including appends to open files. The scanner expects append-only logs and skips oversized event lines of roughly 32 KiB for Codex or 1 MiB for Claude Code. For an in-place log rewrite, clear the cache before reopening.
 
-The local cache lives under `~/Library/Caches/io.github.token-usage-shitting-detector/v3`. Set `TUSD_CACHE` to override its directory. The cache contains offsets, timestamps, token counts, model names, numeric deduplication keys, quota readings and T3 attribution. Prompts and responses are never written to it. The app has no server, telemetry or login item. Codex reset tracking also stores public post references, manual labels and up to 4,096 balance samples with hashed account and credit identifiers, expiry times and quota deadlines. Codex balance and Gemini quota checks use the respective provider CLIs. Public reset dates come from Codex Resets. Treat exported usage histories as private.
+**Usage trends** stores a separate SQLite index for each of Codex and Claude. It keeps an offset per file and updates the affected hours. Removing a log also removes its indexed usage after a successful refresh. Codex increments with a nonzero cumulative count are deduplicated by timestamp, counter and model. For repeated Claude message/request keys, the earliest event wins, followed by model name and the higher count for a same-time tie. Events without stable identifiers can still be duplicated. The index records numeric keys, file metadata, model names and token counts. Gemini sources are read from their local files on each history refresh.
+
+The local cache lives under `~/Library/Caches/io.github.token-bullshit-detector/v3`. Set `TBD_CACHE` to override its directory. The cache contains offsets, timestamps, token counts, model names, numeric deduplication keys, quota readings and T3 attribution. Prompts and responses are never written to it. The app has no server, telemetry or login item. Codex reset tracking also stores public post references, manual labels and up to 4,096 balance samples with hashed account and credit identifiers, expiry times and quota deadlines. Codex balance and Gemini quota checks use the respective provider CLIs. Public reset dates come from Codex Resets. Treat exported usage histories as private.
 
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
+| The index shows Unrated | Check **Sample coverage** and **Model references**. Mixed hours, expired samples or missing readings can leave too little comparable history. |
+| Monthly usage differs from the quota pages | Check the cutoff, provider, model and metric. The trends report includes unmatched logged volume and older local records. |
 | Activity appears in Overview but the chart is empty | In **Tokens / 1 pp**, turn off **Rates only** and inspect the **Sample** column. Check the selected quota window and try **All models**. |
 | Claude tokens appear without a quota | Check that T3 Code has logged recent incoming limit events for the selected window. The assistant messages supply only token counts. |
 | Gemini quota appears without tokens | Antigravity obtains the current quota from `agy`. The separate T3 Code cache must contain the matching generations. Standalone Gemini CLI sessions have a separate view. |
 | A new reset has no source | Review [the evidence requirements](#codex-reset-sources). A new balance snapshot alone cannot establish whether a credit was used. |
-| The terminal cannot find `tusd` | Run `~/.local/bin/tusd --help` or add `~/.local/bin` to your `PATH`. |
+| The terminal cannot find `tbd` | Use the [Terminal setup](#terminal) for the ZIP or run `~/.local/bin/tbd --help` after a source installation. |
 
 ## Development
 
@@ -207,10 +300,11 @@ The local cache lives under `~/Library/Caches/io.github.token-usage-shitting-det
 | --- | --- |
 | `make test` | Native chart checks, synthetic logs and a real file-change test (Python 3) |
 | `make preview` | Render screenshots using deterministic example data |
+| `make package` | Build both architectures, verify the extracted app and CLI, and write the ZIP and SHA-256 file to `build/release/` |
 | `make clean` | Remove local build artifacts |
 
 ## Uninstall
 
-Quit the app and stop any terminal watcher with <kbd>Control</kbd> + <kbd>C</kbd>. Remove `~/Applications/Token usage shitting detector.app` and `~/.local/bin/tusd`.
+Quit the app and stop any terminal watcher with <kbd>Control</kbd> + <kbd>C</kbd>. For a ZIP installation, move the app from Applications to the Trash. This removes the bundled CLI too. For a source installation, remove `~/Applications/Token BS Detector.app` and `~/.local/bin/tbd`.
 
-To erase stored history as well, remove the [local cache](#local-data). This also erases local annotations, collected quota samples and reset evidence that may be impossible to reconstruct from session logs. The providers' original session files are separate.
+To erase stored history as well, remove the [local cache](#local-data). This also erases local annotations, collected quota samples and reset evidence that may be impossible to reconstruct from session logs. If you upgraded, check the [old cache path](#upgrading) and any custom cache folders as well. The providers' original session files are separate.

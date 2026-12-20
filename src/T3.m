@@ -1,7 +1,7 @@
 #import "Usage.h"
 
 NSString *t3Path(void) {
-    return NSProcessInfo.processInfo.environment[@"TUSD_T3_SUMMARY"]
+    return detectorSetting(@"T3_SUMMARY")
                ?: [NSHomeDirectory() stringByAppendingString:@"/.t3/userdata/usage-summary-cache-v1.json"];
 }
 static NSString *string(id x) {
@@ -89,7 +89,7 @@ NSDictionary *t3Summary(void) {
         @"zone" : string(latest[@"timeZone"])
     };
 }
-static NSString *quoted(NSString *text) {
+NSString *csvQuoted(NSString *text) {
     NSString *s = [text stringByReplacingOccurrencesOfString:@"\"" withString:@"\"\""];
     if (s.length && [@"=+-@\t\n\r" containsString:[s substringToIndex:1]])
         s = [@"'" stringByAppendingString:s];
@@ -99,7 +99,7 @@ NSString *t3CSV(NSDictionary *summary) {
     NSMutableString *s =
         [@"day,provider,model,total,uncached_input_and_writes,cached,output\n" mutableCopy];
     for (NSDictionary *r in summary[@"daily"])
-        [s appendFormat:@"%@,%@,%@,%@,%@,%@,%@\n", quoted(r[@"day"]), quoted(r[@"provider"]),
-                        quoted(r[@"model"]), r[@"total"], r[@"input"], r[@"cached"], r[@"output"]];
+        [s appendFormat:@"%@,%@,%@,%@,%@,%@,%@\n", csvQuoted(r[@"day"]), csvQuoted(r[@"provider"]),
+                        csvQuoted(r[@"model"]), r[@"total"], r[@"input"], r[@"cached"], r[@"output"]];
     return s;
 }

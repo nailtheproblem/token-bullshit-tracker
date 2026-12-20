@@ -11,10 +11,24 @@ enum {
     TableY = 506,
     RowHeight = 38
 };
-typedef NS_ENUM(NSInteger, ScreenMode) { UsageMode, RateMode, ModelsMode, ResetMode, CurveMode };
+typedef NS_ENUM(NSInteger, ScreenMode) {
+    UsageMode,
+    RateMode,
+    ModelsMode,
+    ResetMode,
+    CurveMode,
+    TrendsMode,
+    IndexMode
+};
 // The UI groups Codex usage under ChatGPT. Cache and export names stay stable.
 NSString *providerTitle(Provider source);
+@class TrendState, ScoreHistory;
 @interface Dashboard : NSView
+@property TrendState *trend;
+@property ScoreHistory *scores;
+@property int scoreOffset;
+@property NSPoint scorePointer;
+@property (copy) void (^selectScore)(int offset, NSString *model);
 @property NSData *data;
 @property int offset;
 @property int activeOffset;

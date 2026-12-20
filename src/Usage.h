@@ -48,6 +48,7 @@ typedef struct {
 } ScanStats;
 NSString *codexHome(void);
 NSString *cachePath(void);
+NSString *detectorSetting(NSString *key);
 // Call from a single serial queue. Results contain an ordered array of Hour records.
 typedef NSDictionary<NSString *, NSData *> Reports;
 // Empty key = all models. Each other key contains one model's hourly rows.
@@ -74,6 +75,7 @@ double pooledRate(Pool pool);
 double rollingRate(const Hour *rows, NSUInteger i);
 NSDictionary *t3Summary(void);
 NSString *t3Path(void);
+NSString *csvQuoted(NSString *text);
 NSString *t3CSV(NSDictionary *summary);
 void setWatchSource(Provider source);
 NSString *providerName(Provider source);

@@ -6,14 +6,10 @@
 #include <unistd.h>
 
 #import "CodexResets.h"
-#import "Providers.h"
-typedef struct {
-    Count inode, offset, mtime, size, previous, t3, birth;
-    char model[80];
-} Header;
+#import "LogReader.h"
 static int errors, files;
 static Count bytes;
-static char buffer[524288], line[1024 * 1024];
+static LogBuffer liveBuffer;
 static id obj(id x) {
     return [x isKindOfClass:NSDictionary.class] ? x : nil;
 }
@@ -77,7 +73,7 @@ static void parseClaude(NSDictionary *j, NSMutableData *data) {
     if (e.ms && e.total > 0)
         [data appendBytes:&e length:sizeof e];
 }
-static void parse(Header *h, NSMutableData *data, size_t len, BOOL claude, BOOL limits) {
+static void parse(LogCursor *h, NSMutableData *data, char *line, size_t len, BOOL claude, BOOL limits) {
     if (!len)
         return;
     line[len] = 0;
@@ -98,7 +94,7 @@ static void parse(Header *h, NSMutableData *data, size_t len, BOOL claude, BOOL 
         }
         return;
     }
-    if (len == (claude ? sizeof(line) : 32768) - 1 ||
+    if (len == (claude ? sizeof(liveBuffer.line) : 32768) - 1 ||
         (claude ? !strstr(line, "\"usage\"")
                 : (!strstr(line, "\"turn_context\"") && !strstr(line, "\"token_count\""))))
         return;
@@ -159,64 +155,89 @@ static void parse(Header *h, NSMutableData *data, size_t len, BOOL claude, BOOL 
             [data appendBytes:&e length:sizeof e];
     }
 }
+LogCursor logIdentity(const struct stat *st) {
+    return (LogCursor){.inode = (Count)st->st_ino,
+                       .size = st->st_size,
+                       .mtime = st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec,
+                       .birth = st->st_birthtimespec.tv_sec * 1000000000LL + st->st_birthtimespec.tv_nsec};
+}
+BOOL canResumeLog(LogCursor saved, LogCursor current) {
+    return saved.inode == current.inode && saved.birth == current.birth && saved.size <= current.size &&
+           saved.offset >= 0 && saved.offset <= saved.size &&
+           (saved.size != current.size || saved.mtime == current.mtime);
+}
+
+// The historical reader owns a separate buffer so a long scan cannot block live updates.
+BOOL readLog(int fd, LogCursor current, LogCursor *cursor, BOOL claude, BOOL limits, LogBuffer *buffer,
+             NSMutableData *out, Count *readBytes, BOOL (^cancelled)(void), BOOL (^flush)(NSData *batch)) {
+    Count pos = cursor->offset;
+    size_t used = 0, maxLine = (claude ? sizeof buffer->line : 32768) - 1;
+    while (pos < current.size) {
+        if (cancelled && cancelled())
+            break;
+        ssize_t n = pread(fd, buffer->chunk, MIN((Count)sizeof buffer->chunk, current.size - pos), pos);
+        if (n <= 0)
+            break;
+        *readBytes += n;
+        char *s = buffer->chunk, *end = s + n;
+        while (s < end) {
+            char *nl = memchr(s, '\n', end - s);
+            size_t take = MIN((size_t)((nl ? nl : end) - s), maxLine - used);
+            memcpy(buffer->line + used, s, take);
+            used += take;
+            if (!nl)
+                break;
+            parse(cursor, out, buffer->line, used, claude, limits);
+            // Resume on a record boundary, even if this write ended with a partial line.
+            cursor->offset = pos + (nl - buffer->chunk) + 1;
+            used = 0;
+            s = nl + 1;
+        }
+        pos += n;
+        if (flush && out.length >= 2048 * sizeof(Event)) {
+            if (!flush(out))
+                return NO;
+            out.length = 0;
+        }
+    }
+    if (pos != current.size)
+        return NO;
+    cursor->size = current.size;
+    cursor->mtime = current.mtime;
+    return YES;
+}
+
 // One cache per file. A move into archived_sessions preserves the inode.
 static void scanFile(FTSENT *file, NSString *dir, NSMutableData *all, BOOL claude) {
-    struct stat *st = file->fts_statp;
-    BOOL limits = claude && !strncmp(file->fts_name, "events.", 7) && strstr(file->fts_name, ".log");
-    Count mtime = st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec;
-    NSString *path = [dir stringByAppendingFormat:@"/%llu.bin", (unsigned long long)st->st_ino];
+    LogCursor current = logIdentity(file->fts_statp), h = {0};
+    NSString *path = [dir stringByAppendingFormat:@"/%llu.bin", (unsigned long long)current.inode];
     NSMutableData *d = [NSMutableData dataWithContentsOfFile:path];
-    Header h = {0};
     if (d.length >= sizeof h && (d.length - sizeof h) % sizeof(Event) == 0)
         [d getBytes:&h length:sizeof h];
-    Count birth = st->st_birthtimespec.tv_sec * 1000000000LL + st->st_birthtimespec.tv_nsec;
-    if (h.birth != birth || h.inode != (Count)st->st_ino || h.size > st->st_size || h.offset < 0 ||
-        h.offset > h.size || (h.size == st->st_size && h.mtime != mtime)) {
-        h = (Header){.inode = st->st_ino, .birth = birth};
+    if (!canResumeLog(h, current)) {
+        h = (LogCursor){.inode = current.inode, .birth = current.birth};
         d = [NSMutableData dataWithLength:sizeof h];
     }
-    if (h.size != st->st_size || h.mtime != mtime) {
-        int fd = open(file->fts_path, O_RDONLY | O_NOFOLLOW);
+    if (h.size != current.size || h.mtime != current.mtime) {
+        BOOL limits = claude && !strncmp(file->fts_name, "events.", 7) && strstr(file->fts_name, ".log");
+        int fd = open(file->fts_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) {
+            if (errno != ENOENT)
+                errors++;
+            return;
+        }
+        BOOL ok = readLog(fd, current, &h, claude, limits, &liveBuffer, d, &bytes, nil, nil);
+        close(fd);
+        if (!ok) {
             errors++;
             return;
         }
-        Count pos = h.offset;
-        size_t used = 0;
-        while (pos < st->st_size) {
-            ssize_t n = pread(fd, buffer, MIN((Count)sizeof buffer, st->st_size - pos), pos);
-            if (n <= 0) {
-                errors++;
-                break;
-            }
-            bytes += n;
-            char *s = buffer, *end = buffer + n;
-            while (s < end) {
-                char *nl = memchr(s, '\n', end - s);
-                size_t take = MIN((size_t)((nl ? nl : end) - s), (claude ? sizeof line : 32768) - 1 - used);
-                memcpy(line + used, s, take);
-                used += take;
-                if (!nl)
-                    break;
-                parse(&h, d, used, claude, limits);
-                // Advance the cache cursor only after a complete JSONL record.
-                h.offset = pos + (nl - buffer) + 1;
-                used = 0;
-                s = nl + 1;
-            }
-            pos += n;
-        }
-        close(fd);
-        if (pos == st->st_size) {
-            h.size = pos;
-            h.mtime = mtime;
-            memcpy(d.mutableBytes, &h, sizeof h);
-            if (![d writeToFile:path atomically:YES])
-                errors++;
-        }
+        memcpy(d.mutableBytes, &h, sizeof h);
+        if (![d writeToFile:path atomically:YES])
+            errors++;
     }
-    [all appendBytes:(char *)d.bytes + sizeof h length:d.length - sizeof h];
     files++;
+    [all appendBytes:(char *)d.bytes + sizeof h length:d.length - sizeof h];
 }
 static int compare(const void *a, const void *b) {
     const Event *x = a, *y = b;
@@ -229,10 +250,11 @@ static int compare(const void *a, const void *b) {
         return model;
     return x->total > y->total ? -1 : x->total < y->total;
 }
-static int visitLogs(Provider source, void (^visit)(FTSENT *)) {
+int visitLogs(Provider source, BOOL history, BOOL (^visit)(FTSENT *)) {
     int failures = 0;
     NSArray *folders =
-        source == Claude ? @[ [claudeHome() stringByAppendingPathComponent:@"projects"], providerLogs() ]
+        source == Claude && history ? @[ [claudeHome() stringByAppendingPathComponent:@"projects"] ]
+        : source == Claude ? @[ [claudeHome() stringByAppendingPathComponent:@"projects"], providerLogs() ]
         : source == GeminiCLI ? @[ [geminiHome() stringByAppendingPathComponent:@"tmp"] ]
         : source == Gemini    ? @[]
                               : @[
@@ -253,7 +275,7 @@ static int visitLogs(Provider source, void (^visit)(FTSENT *)) {
             if ((f->fts_info == FTS_NS && f->fts_errno != ENOENT) || f->fts_info == FTS_DNR ||
                 (f->fts_info == FTS_ERR && f->fts_errno != ENOENT))
                 failures++;
-            if (f->fts_info != FTS_F || (source == Claude && f->fts_statp->st_mtime < cutoff))
+            if (f->fts_info != FTS_F || (source == Claude && !history && f->fts_statp->st_mtime < cutoff))
                 continue;
             BOOL jsonl = f->fts_namelen > 6 && !strcmp(f->fts_name + f->fts_namelen - 6, ".jsonl");
             BOOL gemini = source == GeminiCLI && !strncmp(f->fts_name, "session-", 8) &&
@@ -263,7 +285,10 @@ static int visitLogs(Provider source, void (^visit)(FTSENT *)) {
                 : source == GeminiCLI ? gemini
                                       : jsonl)
                 @autoreleasepool {
-                    visit(f);
+                    if (!visit(f)) {
+                        fts_close(tree);
+                        return failures;
+                    }
                 }
         }
         fts_close(tree);
@@ -275,10 +300,11 @@ static int visitLogs(Provider source, void (^visit)(FTSENT *)) {
 // a new FSEvents notification for every append.
 NSData *logSnapshot(Provider source) {
     NSMutableData *snapshot = [NSMutableData data];
-    visitLogs(source, ^(FTSENT *entry) {
+    visitLogs(source, NO, ^BOOL(FTSENT *entry) {
         const struct stat *st = entry->fts_statp;
         uint64_t fields[] = {st->st_ino, st->st_size, st->st_mtimespec.tv_sec, st->st_mtimespec.tv_nsec};
         [snapshot appendBytes:fields length:sizeof fields];
+        return YES;
     });
     struct stat st;
     if (stat(t3Path().fileSystemRepresentation, &st) == 0)
@@ -430,15 +456,16 @@ Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
                                                attributes:nil
                                                     error:nil];
     NSMutableData *all = [NSMutableData data];
-    int failures = visitLogs(source, ^(FTSENT *file) {
+    int failures = visitLogs(source, NO, ^BOOL(FTSENT *file) {
         if (source == GeminiCLI)
             appendGeminiFile([NSString stringWithUTF8String:file->fts_path], all, stats);
         else
             scanFile(file, dir, all, claude);
+        return YES;
     });
     errors += failures;
     if (source == Gemini)
-        importGemini(source, all, stats);
+        importGemini(all, stats, YES);
     Event *events = all.mutableBytes;
     size_t count = all.length / sizeof(Event);
     if (count)
@@ -678,8 +705,42 @@ NSString *codexHome(void) {
     return NSProcessInfo.processInfo.environment[@"CODEX_HOME"]
                ?: [NSHomeDirectory() stringByAppendingString:@"/.codex"];
 }
+NSString *detectorSetting(NSString *key) {
+    // Earlier source builds may have opted out of provider or announcement requests.
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    return env[[@"TBD_" stringByAppendingString:key]] ?: env[[@"TUSD_" stringByAppendingString:key]];
+}
+static BOOL realDirectory(NSString *path) {
+    struct stat info;
+    return lstat(path.fileSystemRepresentation, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+NSString *defaultCachePath(NSString *caches) {
+    NSString *old = [caches stringByAppendingPathComponent:@"io.github.token-usage-shitting-detector"];
+    NSString *root = [caches stringByAppendingPathComponent:@"io.github.token-bullshit-detector"];
+    NSString *legacy = [old stringByAppendingPathComponent:@"v3"];
+    NSString *current = [root stringByAppendingPathComponent:@"v3"];
+    if (realDirectory(current) || !realDirectory(old) || !realDirectory(legacy))
+        return current;
+    // A single exclusive rename preserves permissions, annotations and snapshots.
+    // Never replace a new cache when the app and CLI start simultaneously.
+    BOOL existing = realDirectory(root);
+    if (renamex_np((existing ? legacy : old).fileSystemRepresentation,
+                   (existing ? current : root).fileSystemRepresentation, RENAME_EXCL) == 0)
+        return current;
+    if (realDirectory(current) || !realDirectory(legacy))
+        return current;
+    // If the move was denied, continue using the original evidence in place.
+    return legacy;
+}
+
 NSString *cachePath(void) {
-    return NSProcessInfo.processInfo.environment[@"TUSD_CACHE"]
-               ?: [NSHomeDirectory() stringByAppendingString:
-                                         @"/Library/Caches/io.github.token-usage-shitting-detector/v3"];
+    static NSString *path;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        path =
+            detectorSetting(@"CACHE")
+                ?: defaultCachePath([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"]);
+    });
+    return path;
 }

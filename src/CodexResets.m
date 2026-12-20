@@ -196,7 +196,7 @@ NSArray *resetAnnouncements(NSDictionary *feed) {
     return posts;
 }
 BOOL syncAnnouncements(void) {
-    if ([NSProcessInfo.processInfo.environment[@"TUSD_RESET_FEED"] isEqual:@"off"])
+    if ([detectorSetting(@"RESET_FEED") isEqual:@"off"])
         return NO;
     NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     cfg.HTTPShouldSetCookies = NO;
@@ -237,7 +237,7 @@ BOOL syncAnnouncements(void) {
 static void monitorAnnouncements(dispatch_block_t updated) {
     static Count last;
     Count now = time(NULL);
-    if (now - last < 1800 || [NSProcessInfo.processInfo.environment[@"TUSD_RESET_FEED"] isEqual:@"off"])
+    if (now - last < 1800 || [detectorSetting(@"RESET_FEED") isEqual:@"off"])
         return;
     last = now;
     NSString *file = [cachePath() stringByAppendingPathComponent:postsName];
@@ -304,7 +304,7 @@ void applyCodexOrigins(NSMutableData *rows, BOOL five, ScanStats *stats) {
 
 // Short-lived stdio connection. The CLI manages sign-in. Only the read method is sent.
 static NSDictionary *readCredits(void) {
-    NSString *custom = NSProcessInfo.processInfo.environment[@"TUSD_CODEX"];
+    NSString *custom = detectorSetting(@"CODEX");
     NSArray *paths = custom ? @[ custom ] : @[
         @"~/.local/bin/codex", @"/opt/homebrew/bin/codex", @"/usr/local/bin/codex",
         @"/Applications/Codex.app/Contents/Resources/codex",
@@ -336,7 +336,7 @@ static NSDictionary *readCredits(void) {
                            [task terminate];
                    });
     NSString *request = @"{\"method\":\"initialize\",\"id\":0,\"params\":{\"clientInfo\":{\"name\":"
-                        @"\"tusd\",\"title\":\"Token usage shitting detector\",\"version\":\"1.5.0\"}}}\n"
+                        @"\"tbd\",\"title\":\"Token BS Detector\",\"version\":\"1.6.0\"}}}\n"
                          "{\"method\":\"initialized\"}\n"
                          "{\"method\":\"account/rateLimits/"
                          "read\",\"id\":1,\"params\":{\"excludeResetCreditDetails\":false}}\n";
@@ -415,8 +415,7 @@ void monitorCodexCredits(ScanStats stats, dispatch_block_t updated) {
     monitorAnnouncements(updated);
     static Count attempted;
     Count now = time(NULL);
-    if (busy || now - attempted < 20 ||
-        [NSProcessInfo.processInfo.environment[@"TUSD_CODEX"] isEqual:@"off"])
+    if (busy || now - attempted < 20 || [detectorSetting(@"CODEX") isEqual:@"off"])
         return;
     BOOL changed = (stats.weekly.reset && stats.creditWeekly && stats.weekly.seen > stats.creditTime &&
                     llabs(stats.weekly.reset - stats.creditWeekly) > 90) ||

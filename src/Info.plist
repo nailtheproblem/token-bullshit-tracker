@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-    <key>CFBundleIdentifier</key><string>io.github.token-usage-shitting-detector</string>
-    <key>CFBundleName</key><string>Token usage shitting detector</string>
-    <key>CFBundleDisplayName</key><string>Token usage shitting detector</string>
+    <key>CFBundleIdentifier</key><string>io.github.token-bullshit-detector</string>
+    <key>CFBundleName</key><string>Token BS Detector</string>
+    <key>CFBundleDisplayName</key><string>Token BS Detector</string>
     <key>CFBundleExecutable</key><string>Detector</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>Icon</string>
-    <key>CFBundleShortVersionString</key><string>1.5.0</string>
-    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleShortVersionString</key><string>1.6.0</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

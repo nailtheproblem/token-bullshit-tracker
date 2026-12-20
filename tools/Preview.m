@@ -1,6 +1,79 @@
 // Render the actual view with deterministic synthetic rows. No local session access.
 #define PREVIEW
 #import "../src/App.m"
+
+static History *exampleHistory(Count now) {
+    History *history = [History new];
+    history.files = 186;
+    history.firstHour = trendPeriod(now, YES, 12).start;
+    history.lastHour = now / 3600 - 1;
+    NSArray *names = @[
+        @"gpt-5.1-codex", @"claude-sonnet-4-5", @"gemini-3-pro", @"gemini-2.5-flash", @"gpt-5-mini",
+        @"claude-opus-4-5"
+    ];
+    NSMutableArray *series = [NSMutableArray array];
+    uint32_t seed = 5413;
+    for (int i = 0; i < (int)names.count; i++) {
+        HistorySeries *s = [HistorySeries new];
+        s.rows = [NSMutableData data];
+        s.model = names[i];
+        s.source = i % 4;
+        for (Count hour = history.firstHour; hour <= history.lastHour; hour++) {
+            int h = (int)((hour + 9) % 24);
+            Count day = (hour + 9) / 24;
+            seed = seed * 1664525u + 1013904223u;
+            if (seed % 10 > (h < 7 ? 0 : h < 10 ? 2 : h < 19 ? 7 : 4))
+                continue;
+            int month = periodOffset(now, YES, hour);
+            double level =
+                (double[]){1, 1.3, .94, .75, 1.14, .63, 1.03, .7, .86, .45, .53, .64, .41}[month];
+            if (month == 1 && (i == 1 || i == 4))
+                level *= .51;
+            Count unit = (Count)(level * (4 + day * 11 % 19) * (4000 + seed % 9500) / (i + 1));
+            HistoryRow row = {hour, {unit * 2, unit * (6 + i), unit / 2, 1 + seed % 6}};
+            [s.rows appendBytes:&row length:sizeof row];
+        }
+        [series addObject:s];
+    }
+    history.series = series;
+    return history;
+}
+
+static Reports *exampleScores(Count now) {
+    NSMutableData *all = [NSMutableData data], *modelA = [NSMutableData data],
+                  *modelB = [NSMutableData data];
+    Count yesterday = (now / 3600 + 9) / 24 * 24 - 33;
+    int cost[] = {8, 10, 11, 9, 12, 10, 15, 10, 16, 14, 11, 19, 14, 12, 22, 11, 13, 17, 15, 26};
+    int used = 0;
+    for (int i = 0; i < 20; i++) {
+        Count start = yesterday - (19 - i) * 24;
+        BOOL reset = used + cost[i] > 100;
+        if (reset)
+            used = 0;
+        for (int j = 0; j < 8; j++) {
+            Count hour = start + j + 10;
+            Count n = 10000000 + 2000000 * ((i * 5 + j * 7) % 6);
+            int points = cost[i] / 8 + (j < cost[i] % 8);
+            Hour r = {.hour = hour,
+                      .total = n,
+                      .cached = n * 91 / 100,
+                      .input = n * 8 / 100,
+                      .output = n / 100,
+                      .first = used,
+                      .last = used + points,
+                      .startMS = hour * 3600000,
+                      .endMS = (hour + 1) * 3600000,
+                      .flags = j == 3 && i % 4 == 3 ? Reversal : 0};
+            if (j == 0 && reset)
+                r.boundary = start * 3600;
+            used += points;
+            [all appendBytes:&r length:sizeof r];
+            [(j < 4 ? modelA : modelB) appendBytes:&r length:sizeof r];
+        }
+    }
+    return @{@"" : all, @"gpt-5.1-codex" : modelA, @"gpt-5-mini" : modelB};
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -57,9 +130,9 @@ int main(void) {
         c.view.account = data;
         c.view.stats = (ScanStats){.weekly = {c.view.now, (end + 55) * 3600, used},
                                    .shortTerm = {c.view.now, (end + 4) * 3600, 23}};
-        for (int i = 0; i < 6; i++) {
-            c.view.mode =
-                (ScreenMode[]){RateMode, UsageMode, UsageMode, ModelsMode, ResetMode, CurveMode}[i];
+        for (int i = 0; i < 10; i++) {
+            c.view.mode = (ScreenMode[]){RateMode,  UsageMode,  UsageMode,  ModelsMode, ResetMode,
+                                         CurveMode, TrendsMode, TrendsMode, IndexMode,  IndexMode}[i];
             c.view.source = i == 2 || i == 3 ? Claude : Codex;
             c.view.ratesOnly = i == 0;
             if (i == 3) {
@@ -113,6 +186,35 @@ int main(void) {
                 c.reports = @{@"" : cycle};
                 c.view.stats = (ScanStats){.weekly = {now, (end + 55) * 3600, 100}};
             }
+            if (i == 6) {
+                c.view.trend.history = exampleHistory(now);
+                c.view.trend.offset = 1;
+                [c layout];
+                [w setContentSize:NSMakeSize(Width + SidebarWidth,
+                                             c.view.trendHeight - BodyTop + HeaderHeight)];
+                frame = root.bounds;
+            }
+            if (i == 7) {
+                [c changePeriod:c.trendWeek];
+                [c.view trendClick:NSMakePoint(213, 332)];
+                c.view.trend.pointer = NSMakePoint(491, 360);
+                [w setContentSize:NSMakeSize(Width + SidebarWidth, 829)];
+                frame = root.bounds;
+            }
+            if (i == 8) {
+                c.reports = exampleScores(now);
+                c.view.stats = (ScanStats){.weekly = {now, (end + 55) * 3600, 53},
+                                           .shortTerm = {now, (end + 4) * 3600, 18}};
+                [c layout];
+                [w setContentSize:NSMakeSize(Width + SidebarWidth,
+                                             c.view.scoreHeight - BodyTop + HeaderHeight)];
+                frame = root.bounds;
+            }
+            if (i == 9) {
+                c.view.scoreOffset = (int)c.view.scores.days.count - 1;
+                [w setContentSize:NSMakeSize(Width + SidebarWidth, 829)];
+                frame = root.bounds;
+            }
             [c layout];
             c.view.now = now;
             [c.view update];
@@ -122,12 +224,49 @@ int main(void) {
             [root cacheDisplayInRect:frame toBitmapImageRep:image];
             NSString *path = @[
                 @"docs/dashboard.png", @"build/usage.png", @"build/claude.png", @"docs/models.png",
-                @"docs/resets.png", @"docs/curve.png"
+                @"docs/resets.png", @"docs/curve.png", @"docs/trends.png", @"build/hourly-trend.png",
+                @"docs/index.png", @"build/unrated.png"
             ][i];
             if (![[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path
                                                                                            atomically:YES])
                 return 1;
         }
+        // Exercise native actions with the same synthetic reports, including
+        // state transitions that cannot be verified by looking at one image.
+        [c move:c.latest];
+        NSCAssert(c.view.scoreOffset == 0 && c.view.scores.days.count == 20, @"Latest active day");
+        NSCAssert(c.view.scores.days[0].status == ScoreReady, @"Rated day");
+        [c.view scoreClick:NSMakePoint(250, 492)];
+        ScoreDay *selected = c.view.scores.days[c.view.scoreOffset];
+        NSCAssert(c.view.scoreOffset > 0, @"Select a historical day");
+        [c.view scoreClick:NSMakePoint(110, 946)];
+        NSCAssert(c.model.length && c.view.scores.days[c.view.scoreOffset].start == selected.start,
+                  @"Model selection changed the target date");
+        [c.view scoreClick:NSMakePoint(110, 946)];
+        NSCAssert(!c.model.length, @"Clear score model");
+        c.view.mode = TrendsMode;
+        [c layout];
+        NSCAssert(!c.trendMonth.hidden && c.windowPicker.hidden && c.picker.hidden, @"Trend controls");
+        [c.view trendClick:NSMakePoint(67, 230)];
+        NSCAssert(c.view.trend.day == -1, @"Return to daily comparison");
+        [c.view trendClick:NSMakePoint(650, 585)];
+        NSCAssert(c.view.trend.metric == InputVolume, @"Select component");
+        [c.view trendClick:NSMakePoint(650, 585)];
+        NSCAssert(c.view.trend.metric == TotalVolume, @"Clear component");
+        [c changePeriod:c.trendMonth];
+        [c move:c.latest];
+        [c.view trendClick:NSMakePoint(516, 610)];
+        NSCAssert(c.view.trend.offset == 1 && c.view.trend.monthly, @"Previous month");
+        [c.view trendClick:NSMakePoint(96, 797)];
+        NSCAssert(c.view.trend.model.length && c.view.trend.report.models.count == 1, @"Select model");
+        [c.view trendClick:NSMakePoint(96, 797)];
+        NSCAssert(!c.view.trend.model.length, @"Clear model");
+        [c selectProvider:c.providers[Claude]];
+        NSCAssert(c.view.trend.filter == Claude && c.view.source == Codex, @"Isolated provider filter");
+        [c showTab:c.tabs[IndexMode]];
+        NSCAssert(!c.view.trend.history && !c.view.trend.report && !c.view.trend.loading,
+                  @"Release history");
+        NSCAssert(c.trendMonth.hidden && !c.windowPicker.hidden && !c.picker.hidden, @"Quota controls");
         return 0;
     }
 }

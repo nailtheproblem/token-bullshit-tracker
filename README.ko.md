@@ -1,22 +1,22 @@
 <h1 align="center">
-  <img src="media/cover-ko.webp" width="100%" alt="Token usage shitting detector — Mac에서 보는 토큰 사용량과 남은 한도">
+  <img src="media/cover-ko.webp" width="100%" alt="Token Bullshit Detector — Mac에서 보는 토큰 사용량과 남은 한도">
 </h1>
 
 <p align="center">
-  <a href="README.md">English</a> &nbsp;·&nbsp;
-  <a href="#설치"><strong>설치</strong></a> &nbsp;·&nbsp;
-  <a href="#차트-읽는-법">차트</a> &nbsp;·&nbsp;
-  <a href="docs/guide.md">가이드</a> &nbsp;·&nbsp;
+  <a href="README.md">English</a> ·
+  <a href="https://github.com/nailtheproblem/token-bullshit-detector/releases/latest/download/Token-Bullshit-Detector-macOS-universal.zip"><strong>다운로드</strong></a> ·
+  <a href="#설치">설치</a> ·
+  <a href="docs/guide.md">가이드</a> ·
   <a href="docs/measurement.md">계산법</a>
 </p>
 
-어떤 날은 한도 1%로 레거시를 다 걷어낼 수 있을 것 같습니다. 또 어떤 날은 **“정확히 짚으셨습니다. 바로 수정하겠습니다.”** 한마디에 1%가 날아간 기분이고요.
+코딩 에이전트한테 설정 키 이름 하나 바꿔 달라고 했더니 프로젝트를 통째로 다시 짠 듯 당당하게 한도가 깎입니다. 이튿날엔 대대적인 리팩터링을 맡겨도 한도가 꿈쩍을 안 합니다.
 
-요즘 개발자들 사이에서 비슷한 일을 해도 토큰 사용량이 하루는 확 뛰고 다음 날은 뚝 떨어지는 것 같다는 얘기가 자주 나옵니다. 저도 코딩 에이전트 헤비 유저라 한도가 훅 닳을 때마다 같은 생각이 들었습니다. 내가 오늘 토큰을 그렇게 많이 썼나?
+요즘 개발자들 사이에서 토큰 사용량이 이렇게 들쭉날쭉한 걸 보니 계량기에도 기분이 있는 것 같다는 얘기가 종종 나옵니다. 저도 꽤 헤비 유저라 자주 그런 생각이 들었습니다. 그래서 로그도 같은 의견인지 확인해 보려고 macOS용 **Token Bullshit Detector**를 만들었습니다.
 
-진짜 그런지 확인하려고 **Token usage shitting detector**를 만들었습니다. Codex, Claude Code, Gemini가 이 Mac에 남긴 기록을 각 서비스의 한도 사용률과 대조해 시간대별로 한도 1%p당 몇 토큰을 썼는지 계산합니다.
+이 Mac에 남은 Codex, Claude Code, Gemini의 토큰 수를 각 서비스가 알려 준 한도 사용률과 대조합니다. 한도 1%포인트가 토큰 몇 개어치였는지 시간대별로, 리셋 전후로 비교할 수 있습니다. **Bullshit Index**는 오늘 한도가 평소보다 얼마나 빨리 닳았는지 5단계 계기판에 표시합니다. **Usage trends**에서는 어떤 모델을 얼마나 더 썼는지 볼 수 있습니다.
 
-*이름은 심증으로 지었습니다. 그래프는 로그로 그립니다.*
+*누가 속였는지까지는 모릅니다. 다만 화요일이 어쩐지 비쌌다는 심증에 숫자 하나를 붙여 드립니다.*
 
 ![시간대별로 한도 1%p당 처리한 토큰 수를 표시한 막대그래프. 점선은 직전 7일 기준값이고 보라색 세로선은 리셋 시점입니다.](docs/dashboard.png)
 
@@ -24,31 +24,64 @@
 
 ## 설치
 
-**macOS 12 이상**과 Xcode 명령어 도구가 필요합니다.
+[**macOS 앱 다운로드**](https://github.com/nailtheproblem/token-bullshit-detector/releases/latest/download/Token-Bullshit-Detector-macOS-universal.zip) · [릴리스 노트](https://github.com/nailtheproblem/token-bullshit-detector/releases/latest) · [SHA-256](https://github.com/nailtheproblem/token-bullshit-detector/releases/latest/download/Token-Bullshit-Detector-macOS-universal.zip.sha256)
 
-```sh
-git clone https://github.com/nailtheproblem/token-usage-shitting-detector.git
-cd token-usage-shitting-detector
-make install
-open "$HOME/Applications/Token usage shitting detector.app"
-```
+**macOS 12 이상**에서 Apple Silicon과 Intel Mac 모두 같은 ZIP을 씁니다. 압축을 풀고 **Token BS Detector**를 **응용 프로그램** 폴더로 옮긴 뒤 거기서 실행하세요. 개발 도구는 필요 없습니다.
+
+이전 이름으로 설치했다면 기존 앱과 `tusd`를 먼저 종료하세요. 처음 실행할 때 기존 리셋 기록과 한도 측정값을 옮깁니다. 두 버전을 이미 실행했다면 [업그레이드 안내](docs/guide.md#upgrading)를 확인하세요.
+
+이 앱은 임시 서명(ad hoc)으로 배포하며 Apple 공증을 받지 않았습니다. 처음 실행할 때 macOS가 개발자를 확인할 수 없다고 알리면 출처와 [체크섬](docs/guide.md#verify-the-download)을 확인하세요. 신뢰하는 파일에 한해 [Apple 안내](https://support.apple.com/ko-kr/102445)에 따라 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택할 수 있습니다.
 
 사이드바에서 서비스를 고른 뒤 **Tokens / 1 pp**를 엽니다. 기록이 있으면 **Weekly**와 **5 hours** 중에서 한도를 고를 수 있습니다. 그래프가 비어 있다면 **Rates only**를 끄고 [Sample 열](docs/guide.md#interpret-the-readings)을 확인하세요.
 
 <details>
-<summary><strong>터미널에서 사용하기</strong></summary>
+<summary><strong>소스에서 직접 빌드하기</strong></summary>
 
-앱과 CLI는 같은 로컬 캐시를 쓰니 둘 중 하나만 실행해도 됩니다. 아래 세 줄은 차례로 Claude 5시간 한도 조회, Codex 시간별 기록 내보내기, Codex 실시간 감시 명령입니다. 감시는 <kbd>Control</kbd> + <kbd>C</kbd>로 멈춥니다.
+Xcode 명령어 도구를 설치한 뒤 터미널에서 실행하세요.
 
 ```sh
-~/.local/bin/tusd --claude --5h
-~/.local/bin/tusd --csv > hours.csv
-~/.local/bin/tusd --watch
+git clone https://github.com/nailtheproblem/token-bullshit-detector.git
+cd token-bullshit-detector
+make install
+open "$HOME/Applications/Token BS Detector.app"
 ```
 
-[전체 명령어](docs/guide.md#terminal) · [설치 없이 빌드하기](docs/guide.md#install) · [삭제하기](docs/guide.md#uninstall)
+소스에서 빌드하면 앱은 `~/Applications`에, CLI는 `~/.local/bin/tbd`에 설치됩니다.
 
 </details>
+
+<details>
+<summary><strong>터미널에서 사용하기</strong></summary>
+
+ZIP으로 받은 앱 안에 `tbd`도 들어 있습니다. 앱을 응용 프로그램 폴더로 옮겼다면 터미널에서 바로 실행할 수 있습니다.
+
+```sh
+"/Applications/Token BS Detector.app/Contents/MacOS/tbd" --watch
+```
+
+앱과 CLI는 같은 로컬 캐시를 쓰니 둘 중 하나만 실행해도 됩니다. 감시는 <kbd>Control</kbd> + <kbd>C</kbd>로 멈춥니다.
+
+[전체 명령어](docs/guide.md#terminal) · [설치 없이 빌드하기](docs/guide.md#build-from-source) · [삭제하기](docs/guide.md#uninstall)
+
+</details>
+
+## Bullshit Index
+
+평소라면 한도가 **6%p** 정도 닳을 작업에 오늘은 **12%p**가 들었다고 해 보죠. 평소보다 더 쓴 6%p가 오늘 차감량의 절반이니 바늘은 **50점**을 가리킵니다. 평소의 두 배가 닳았다는 뜻입니다. 이걸 속였을 확률이 50%라고 읽으면 산수가 좀 억울하겠죠.
+
+같은 서비스와 한도, 같은 모델을 쓴 지난 28일 기록에서 캐시와 출력 비중이 비슷한 시간을 찾습니다. 계기판 옆에는 실제 차감량과 예상 차감량을 함께 표시합니다. 비교할 기록이 부족하면 **Unrated**로 남겨 둡니다. **0점**은 표본이 충분했고 실제 차감량이 예상 범위를 넘지 않았다는 뜻입니다.
+
+[계기판 읽는 법](docs/guide.md#bullshit-index) · [산식과 표본 기준](docs/measurement.md#bullshit-index) · [독립 검증 코드](tools/verify_index.py)
+
+![5단계 계기판과 일별 지수, 반올림에 따른 점수 범위, 모델별 기준값](docs/index.png)
+
+<p align="center"><sub>예시 데이터 · 예상 13.02%p, 실제 26.00%p 차감</sub></p>
+
+## 주간·월간 사용량
+
+**Usage trends**에서 지난주나 지난달과 비교해 보세요. 서비스와 모델을 고르고 날짜를 누르면 시간별 사용량까지 나옵니다. 캐시 읽기를 빼고 보면 이전 문맥을 다시 읽는 데 토큰이 얼마나 들었는지도 알 수 있습니다. 진행 중인 기간은 직전 기간의 같은 시점까지 비교합니다. 이미 끝난 달은 일수가 다를 수 있어 총량과 24시간당 사용량을 함께 표시합니다.
+
+[그래프와 CSV 내보내기](docs/guide.md#usage-trends) · [기간 구분과 누락된 기록 처리](docs/measurement.md#calendar-totals)
 
 ## 차트 읽는 법
 
@@ -79,7 +112,7 @@ open "$HOME/Applications/Token usage shitting detector.app"
 | 서비스 | 측정 범위 |
 | --- | --- |
 | ChatGPT | T3 Code에서 실행한 세션을 포함해 이 Mac의 Codex 로그에서 토큰 수와 주간·5시간 한도를 읽습니다. 일반 ChatGPT 대화는 집계에서 빠집니다. |
-| Claude | 최근 168시간 동안의 Claude Code 메시지에서 토큰 수를 셉니다. 한도는 T3 Code가 기록한 한도 이벤트가 있어야 표시됩니다. |
+| Claude | 한도 관련 화면은 최근 168시간을 다루고, 한도 수치는 T3 Code가 기록한 이벤트에서 읽습니다. Usage trends에서는 이전 Claude Code 로그도 집계합니다. |
 | Gemini | 토큰 수는 T3 Code의 Antigravity 캐시에서 읽고 한도는 로그인한 Antigravity CLI로 조회합니다. |
 | Gemini CLI | Gemini CLI 자체 세션에서 토큰 수만 셉니다. |
 
@@ -87,13 +120,13 @@ open "$HOME/Applications/Token usage shitting detector.app"
 
 ## 개인정보
 
-앱은 FSEvents로 파일 변경을 감지하고 지난번에 읽은 위치부터 이어서 읽습니다. 프롬프트와 답변은 캐시에 저장하지 않습니다. 별도 서버나 사용 통계 수집, 로그인 시 자동 실행 기능은 없습니다.
+앱은 FSEvents로 파일 변경을 감지하고 지난번에 읽은 위치부터 이어서 읽습니다. 프롬프트와 답변은 캐시에 저장하지 않습니다. 과거 기록은 추세 화면을 열 때 집계하고 다음부터는 저장해 둔 인덱스를 재사용합니다. 별도 서버나 사용 통계 수집, 로그인 시 자동 실행 기능은 없습니다.
 
 앱과 터미널 감시 도구는 리셋 원인을 추정할 때 Codex 리셋권 잔여 수량과 [Codex Resets](https://codex-resets.com/)의 공개 공지를 조회합니다. 리셋권을 사용하거나 공지 사이트에 사용 기록을 보내는 일은 없습니다. Gemini 한도는 `agy usage --json`으로 조회합니다. [네트워크 설정](docs/guide.md#network-settings)
 
 ## 개발
 
-`make test`로 네이티브 차트와 예시 로그를 테스트합니다. Python 3가 필요합니다. `make preview`를 실행하면 예시 데이터로 스크린샷을 만듭니다.
+`make test`로 네이티브 차트와 예시 로그를 테스트합니다. Python 3가 필요합니다. `make preview`로 예시 스크린샷을 만들고 `make package`로 `build/release/`에 범용 ZIP과 체크섬 파일을 생성합니다.
 
 ## 라이선스
 

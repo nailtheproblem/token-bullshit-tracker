@@ -6,17 +6,16 @@ NSString *providerName(Provider p) {
     return @[ @"Codex", @"Claude", @"Gemini", @"Gemini CLI" ][p];
 }
 static NSString *setting(NSString *name, NSString *path) {
-    return NSProcessInfo.processInfo.environment[name]
-               ?: [NSHomeDirectory() stringByAppendingPathComponent:path];
+    return detectorSetting(name) ?: [NSHomeDirectory() stringByAppendingPathComponent:path];
 }
 NSString *providerLogs(void) {
-    return setting(@"TUSD_PROVIDER_LOGS", @".t3/userdata/logs/provider");
+    return setting(@"PROVIDER_LOGS", @".t3/userdata/logs/provider");
 }
 NSString *geminiHome(void) {
-    return setting(@"TUSD_GEMINI_HOME", @".gemini");
+    return setting(@"GEMINI_HOME", @".gemini");
 }
 NSString *geminiSnapshot(void) {
-    return setting(@"TUSD_GEMINI_CACHE", @".t3/userdata/usage-antigravity-cache-v1.json");
+    return setting(@"GEMINI_CACHE", @".t3/userdata/usage-antigravity-cache-v1.json");
 }
 static NSDictionary *dict(id obj) {
     return [obj isKindOfClass:NSDictionary.class] ? obj : nil;
@@ -68,7 +67,7 @@ void parseLimit(const char *line, size_t len, NSMutableData *events) {
 
 // Only the installed Antigravity CLI handles sign-in. No secrets are read here.
 static NSDictionary *queryAgy(void) {
-    NSString *custom = NSProcessInfo.processInfo.environment[@"TUSD_AGY"];
+    NSString *custom = detectorSetting(@"AGY");
     NSArray *candidates = custom ? @[ custom ] : @[
         @"~/.local/bin/agy", @"~/.gemini/bin/agy", @"/opt/homebrew/bin/agy", @"/usr/local/bin/agy"
     ];
@@ -154,8 +153,9 @@ static void readQuota(NSMutableData *events, ScanStats *stats) {
 
 // The T3 Antigravity cache repeats generation records across databases.
 // Keep a single record per generation ID and prefer the more specific model.
-void importGemini(Provider source, NSMutableData *events, ScanStats *stats) {
-    readQuota(events, stats);
+void importGemini(NSMutableData *events, ScanStats *stats, BOOL live) {
+    if (live)
+        readQuota(events, stats);
     NSString *path = geminiSnapshot();
     NSDictionary *attr = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if (!attr)
@@ -166,7 +166,7 @@ void importGemini(Provider source, NSMutableData *events, ScanStats *stats) {
     }
     static NSDate *last;
     static NSData *cached;
-    if ([last isEqual:attr.fileModificationDate] && cached) {
+    if (live && [last isEqual:attr.fileModificationDate] && cached) {
         [events appendData:cached];
         return;
     }
@@ -205,8 +205,10 @@ void importGemini(Provider source, NSMutableData *events, ScanStats *stats) {
             if (e.total > 0 && e.ms > 0)
                 [compact appendBytes:&e length:sizeof e];
         }
-        last = attr.fileModificationDate;
-        cached = compact;
+        if (live) {
+            last = attr.fileModificationDate;
+            cached = compact;
+        }
         [events appendData:compact];
     }
 }
