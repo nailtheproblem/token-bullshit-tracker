@@ -150,10 +150,12 @@ class ScanTest(unittest.TestCase):
         with subprocess.Popen([CLI, "--watch"], env=self.env, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL) as p:
             try:
-                for expected in (b"21%", b"22%"):
-                    self.assertTrue(select.select([p.stdout], [], [], 12)[0], "watch timed out")
-                    self.assertIn(expected, os.read(p.stdout.fileno(), 4096))
-                    self.append(sample("01:02", 22, 200))
+                with self.log.open("a") as writer:
+                    for step in range(3):
+                        self.assertTrue(select.select([p.stdout], [], [], 12)[0], "watch timed out")
+                        self.assertIn(f"{21 + step}%".encode(), os.read(p.stdout.fileno(), 4096))
+                        print(json.dumps(sample(f"01:0{step+2}", 22+step, 200+100*step)), file=writer)
+                        writer.flush()
             finally:
                 p.terminate()
 

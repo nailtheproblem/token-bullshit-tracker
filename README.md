@@ -45,7 +45,7 @@ The ratio is an observation. Rounding, delayed updates, different models, cached
 
 The scanner reads newline-terminated JSONL records in `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions`. The default root is `~/.codex`. It uses `last_token_usage` and ignores repeated cumulative counters within a file. The weekly window is identified by its 10,080-minute duration in either rate-limit slot. T3 Code attribution requires a session header with originator `T3 Code`.
 
-The first scan reads the logs in bounded chunks. Later scans resume from a saved byte offset, merge cached usage events and process appended lines. FSEvents batches changes over a few seconds. A 15-second timer serves as a fallback if the event stream fails to start. The scanner expects append-only logs and skips oversized event lines of 32 KiB or more. For an in-place log rewrite, clear the cache before reopening.
+The first scan reads the logs in bounded chunks. Later scans resume from a saved byte offset, merge cached usage events and process appended lines. FSEvents batches changes over a few seconds. A metadata check every five seconds catches writes that do not trigger a fresh notification, including appends to open files. The scanner expects append-only logs and skips oversized event lines of 32 KiB or more. For an in-place log rewrite, clear the cache before reopening.
 
 The numeric cache lives under `~/Library/Caches/io.github.token-usage-shitting-detector/v1`. Set `TUSD_CACHE` to override its directory. The cache contains offsets, timestamps, token counts, quota readings and T3 attribution. Prompts and responses are never written to it. The app has no server, network requests, telemetry or login item. Treat exported usage histories as private.
 

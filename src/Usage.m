@@ -161,6 +161,44 @@ static int compare(const void *a, const void *b) {
         return x->cumulative < y->cumulative ? -1 : 1;
     return x->total > y->total ? -1 : x->total < y->total;
 }
+static int visitLogs(NSString *root, void (^visit)(FTSENT *)) {
+    int failures = 0;
+    for (NSString *name in @[ @"sessions", @"archived_sessions" ]) {
+        NSString *folder = [root stringByAppendingPathComponent:name];
+        char *paths[] = {(char *)folder.fileSystemRepresentation, NULL};
+        FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
+        if (!tree) {
+            failures++;
+            continue;
+        }
+        FTSENT *f;
+        while ((f = fts_read(tree))) {
+            if ((f->fts_info == FTS_NS && f->fts_errno != ENOENT) || f->fts_info == FTS_DNR ||
+                (f->fts_info == FTS_ERR && f->fts_errno != ENOENT))
+                failures++;
+            if (f->fts_info == FTS_F && f->fts_namelen > 6 &&
+                !strcmp(f->fts_name + f->fts_namelen - 6, ".jsonl"))
+                @autoreleasepool {
+                    visit(f);
+                }
+        }
+        fts_close(tree);
+    }
+    return failures;
+}
+
+// Record only filesystem metadata. Writers can keep a log open without producing
+// a new FSEvents notification for every append.
+NSData *logSnapshot(void) {
+    NSMutableData *snapshot = [NSMutableData data];
+    visitLogs(codexHome(), ^(FTSENT *entry) {
+        const struct stat *st = entry->fts_statp;
+        uint64_t fields[] = {st->st_ino, st->st_size, st->st_mtimespec.tv_sec, st->st_mtimespec.tv_nsec};
+        [snapshot appendBytes:fields length:sizeof fields];
+    });
+    return snapshot;
+}
+
 NSData *scan(NSString *root, NSString *dir, ScanStats *stats) {
     errors = files = 0;
     bytes = 0;
@@ -169,27 +207,10 @@ NSData *scan(NSString *root, NSString *dir, ScanStats *stats) {
                                                attributes:nil
                                                     error:nil];
     NSMutableData *all = [NSMutableData data];
-    for (NSString *name in @[ @"sessions", @"archived_sessions" ]) {
-        NSString *folder = [root stringByAppendingPathComponent:name];
-        char *paths[] = {(char *)folder.fileSystemRepresentation, NULL};
-        FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
-        if (!tree) {
-            errors++;
-            continue;
-        }
-        FTSENT *f;
-        while ((f = fts_read(tree))) {
-            if ((f->fts_info == FTS_NS && f->fts_errno != ENOENT) || f->fts_info == FTS_DNR ||
-                (f->fts_info == FTS_ERR && f->fts_errno != ENOENT))
-                errors++;
-            if (f->fts_info == FTS_F && f->fts_namelen > 6 &&
-                !strcmp(f->fts_name + f->fts_namelen - 6, ".jsonl"))
-                @autoreleasepool {
-                    scanFile(f, dir, all);
-                }
-        }
-        fts_close(tree);
-    }
+    int failures = visitLogs(root, ^(FTSENT *file) {
+        scanFile(file, dir, all);
+    });
+    errors += failures;
     Event *events = all.mutableBytes;
     size_t count = all.length / sizeof(Event);
     if (count)

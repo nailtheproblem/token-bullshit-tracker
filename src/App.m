@@ -8,6 +8,13 @@
 @property BOOL busy, pending;
 @end
 @implementation Controller
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)application {
+    return YES;
+}
+- (void)applicationDidBecomeActive:(NSNotification *)note {
+    if (self.view.data)
+        [self refresh];
+}
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
     return YES;
 }

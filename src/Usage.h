@@ -20,3 +20,4 @@ BOOL valid(Hour r);
 NSString *stamp(Count seconds, NSString *format);
 NSString *csv(NSData *data);
 void startWatching(dispatch_block_t onChange);
+NSData *logSnapshot(void);
