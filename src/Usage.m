@@ -5,12 +5,7 @@
 #include <time.h>
 #include <unistd.h>
 
-typedef struct {
-    Count ms, cumulative, total, cached, input, output, reset;
-    double percent;
-    int t3;
-    char model[80];
-} Event;
+#import "Providers.h"
 typedef struct {
     Count inode, offset, mtime, size, previous, t3, birth;
     char model[80];
@@ -24,7 +19,7 @@ static id obj(id x) {
 static Count value(id x) {
     return [x isKindOfClass:NSNumber.class] ? [x longLongValue] : 0;
 }
-static Count timestamp(NSString *str) {
+Count timestamp(NSString *str) {
     if (![str isKindOfClass:NSString.class])
         return 0;
     const char *s = str.UTF8String;
@@ -40,7 +35,7 @@ static Count timestamp(NSString *str) {
     }
     return (*end == 'Z' || !strcmp(end, "+00:00")) ? timegm(&t) * 1000LL + ms : 0;
 }
-static void modelName(char *out, id model) {
+void modelName(char *out, id model) {
     NSString *name = [model isKindOfClass:NSString.class] ? model : nil;
     memset(out, 0, 80);
     if (!name.length || ![name getCString:out maxLength:80 encoding:NSUTF8StringEncoding])
@@ -65,8 +60,10 @@ static void parseClaude(NSDictionary *j, NSMutableData *data) {
     NSDictionary *message = obj(j[@"message"]), *u = obj(message[@"usage"]);
     if (!u || [message[@"model"] isEqual:@"<synthetic>"])
         return;
-    Event e = {
-        .ms = timestamp(j[@"timestamp"]), .percent = -1, .t3 = [j[@"entrypoint"] isEqual:@"t3-code"]};
+    Event e = {.ms = timestamp(j[@"timestamp"]),
+               .percent = -1,
+               .shortPercent = -1,
+               .t3 = [j[@"entrypoint"] isEqual:@"t3-code"]};
     modelName(e.model, message[@"model"]);
     if ([message[@"id"] isKindOfClass:NSString.class]) {
         NSString *request = [j[@"requestId"] isKindOfClass:NSString.class] ? j[@"requestId"] : @"";
@@ -79,10 +76,17 @@ static void parseClaude(NSDictionary *j, NSMutableData *data) {
     if (e.ms && e.total > 0)
         [data appendBytes:&e length:sizeof e];
 }
-static void parse(Header *h, NSMutableData *data, size_t len, BOOL claude) {
+static void parse(Header *h, NSMutableData *data, size_t len, BOOL claude, BOOL limits) {
     if (!len)
         return;
     line[len] = 0;
+    if (limits) {
+        if (len < 8192 && strstr(line, "\"rate_limit_event\""))
+            @autoreleasepool {
+                parseLimit(line, len, data);
+            }
+        return;
+    }
     if (!claude && !h->offset && strstr(line, "\"session_meta\"")) {
         // The metadata line can include large instructions. Only inspect the prefix.
         char *q = strstr(line, "\"originator\"");
@@ -114,7 +118,7 @@ static void parse(Header *h, NSMutableData *data, size_t len, BOOL claude) {
         }
         if (![p[@"type"] isEqual:@"token_count"] || ![j[@"type"] isEqual:@"event_msg"])
             return;
-        Event e = {.ms = timestamp(j[@"timestamp"]), .percent = -1, .t3 = (int)h->t3};
+        Event e = {.ms = timestamp(j[@"timestamp"]), .percent = -1, .shortPercent = -1, .t3 = (int)h->t3};
         if (!e.ms)
             return;
         NSDictionary *info = obj(p[@"info"]), *u = obj(info[@"last_token_usage"]);
@@ -137,22 +141,27 @@ static void parse(Header *h, NSMutableData *data, size_t len, BOOL claude) {
             [limits[@"limit_id"] isEqual:@"codex"]) {
             for (NSString *key in @[ @"primary", @"secondary" ]) {
                 NSDictionary *w = obj(limits[key]);
+                if (value(w[@"window_minutes"]) == 300 &&
+                    [w[@"used_percent"] isKindOfClass:NSNumber.class]) {
+                    e.shortPercent = [w[@"used_percent"] doubleValue];
+                    e.shortReset = value(w[@"resets_at"]);
+                }
                 if (value(w[@"window_minutes"]) == 10080 &&
                     [w[@"used_percent"] isKindOfClass:NSNumber.class]) {
                     e.percent = [w[@"used_percent"] doubleValue];
                     if ([w[@"resets_at"] isKindOfClass:NSNumber.class])
                         e.reset = [w[@"resets_at"] longLongValue];
-                    break;
                 }
             }
         }
-        if (e.total || e.percent >= 0)
+        if (e.total || e.percent >= 0 || e.shortPercent >= 0)
             [data appendBytes:&e length:sizeof e];
     }
 }
 // One cache per file. A move into archived_sessions preserves the inode.
 static void scanFile(FTSENT *file, NSString *dir, NSMutableData *all, BOOL claude) {
     struct stat *st = file->fts_statp;
+    BOOL limits = claude && !strncmp(file->fts_name, "events.", 7) && strstr(file->fts_name, ".log");
     Count mtime = st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec;
     NSString *path = [dir stringByAppendingFormat:@"/%llu.bin", (unsigned long long)st->st_ino];
     NSMutableData *d = [NSMutableData dataWithContentsOfFile:path];
@@ -188,7 +197,7 @@ static void scanFile(FTSENT *file, NSString *dir, NSMutableData *all, BOOL claud
                 used += take;
                 if (!nl)
                     break;
-                parse(&h, d, used, claude);
+                parse(&h, d, used, claude, limits);
                 // Advance the cache cursor only after a complete JSONL record.
                 h.offset = pos + (nl - buffer) + 1;
                 used = 0;
@@ -219,13 +228,19 @@ static int compare(const void *a, const void *b) {
         return model;
     return x->total > y->total ? -1 : x->total < y->total;
 }
-static int visitLogs(BOOL claude, void (^visit)(FTSENT *)) {
+static int visitLogs(Provider source, void (^visit)(FTSENT *)) {
     int failures = 0;
-    NSString *root = claude ? claudeHome() : codexHome();
-    NSArray *pathsToRead = claude ? @[ @"projects" ] : @[ @"sessions", @"archived_sessions" ];
+    NSArray *folders =
+        source == Claude ? @[ [claudeHome() stringByAppendingPathComponent:@"projects"], providerLogs() ]
+        : source == GeminiCLI ? @[ [geminiHome() stringByAppendingPathComponent:@"tmp"] ]
+        : source == Gemini    ? @[]
+                              : @[
+                                    [codexHome() stringByAppendingPathComponent:@"sessions"],
+                                    [codexHome() stringByAppendingPathComponent:@"archived_sessions"]
+                                ];
     time_t cutoff = time(NULL) - 7 * 86400;
-    for (NSString *name in pathsToRead) {
-        NSString *folder = [root stringByAppendingPathComponent:name];
+    for (NSString *folder in folders) {
+        BOOL limits = source == Claude && [folder isEqual:providerLogs()];
         char *paths[] = {(char *)folder.fileSystemRepresentation, NULL};
         FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
         if (!tree) {
@@ -237,8 +252,15 @@ static int visitLogs(BOOL claude, void (^visit)(FTSENT *)) {
             if ((f->fts_info == FTS_NS && f->fts_errno != ENOENT) || f->fts_info == FTS_DNR ||
                 (f->fts_info == FTS_ERR && f->fts_errno != ENOENT))
                 failures++;
-            if (f->fts_info == FTS_F && (!claude || f->fts_statp->st_mtime >= cutoff) &&
-                f->fts_namelen > 6 && !strcmp(f->fts_name + f->fts_namelen - 6, ".jsonl"))
+            if (f->fts_info != FTS_F || (source == Claude && f->fts_statp->st_mtime < cutoff))
+                continue;
+            BOOL jsonl = f->fts_namelen > 6 && !strcmp(f->fts_name + f->fts_namelen - 6, ".jsonl");
+            BOOL gemini = source == GeminiCLI && !strncmp(f->fts_name, "session-", 8) &&
+                          strstr(f->fts_path, "/chats/") &&
+                          (jsonl || !strcmp(f->fts_name + f->fts_namelen - 5, ".json"));
+            if (limits                ? (!strncmp(f->fts_name, "events.", 7) && strstr(f->fts_name, ".log"))
+                : source == GeminiCLI ? gemini
+                                      : jsonl)
                 @autoreleasepool {
                     visit(f);
                 }
@@ -250,9 +272,9 @@ static int visitLogs(BOOL claude, void (^visit)(FTSENT *)) {
 
 // Record only filesystem metadata. Writers can keep a log open without producing
 // a new FSEvents notification for every append.
-NSData *logSnapshot(BOOL claude) {
+NSData *logSnapshot(Provider source) {
     NSMutableData *snapshot = [NSMutableData data];
-    visitLogs(claude, ^(FTSENT *entry) {
+    visitLogs(source, ^(FTSENT *entry) {
         const struct stat *st = entry->fts_statp;
         uint64_t fields[] = {st->st_ino, st->st_size, st->st_mtimespec.tv_sec, st->st_mtimespec.tv_nsec};
         [snapshot appendBytes:fields length:sizeof fields];
@@ -260,6 +282,16 @@ NSData *logSnapshot(BOOL claude) {
     struct stat st;
     if (stat(t3Path().fileSystemRepresentation, &st) == 0)
         [snapshot appendBytes:&st.st_mtimespec length:sizeof st.st_mtimespec];
+    if (source == Gemini) {
+        struct stat cacheStat;
+        NSString *file = [cachePath() stringByAppendingPathComponent:@"gemini-quota.json"];
+        Count slot = stat(file.fileSystemRepresentation, &cacheStat) == 0
+                         ? (time(NULL) - cacheStat.st_mtime) / 300
+                         : time(NULL) / 300;
+        [snapshot appendBytes:&slot length:sizeof slot];
+        if (stat(geminiSnapshot().fileSystemRepresentation, &st) == 0)
+            [snapshot appendBytes:&st.st_mtimespec length:sizeof st.st_mtimespec];
+    }
     return snapshot;
 }
 
@@ -271,8 +303,10 @@ static void addTokens(Hour *r, const Event *e) {
     if (e->t3)
         r->t3 += e->total;
 }
-Reports *scan(BOOL claude, ScanStats *stats) {
-    NSString *dir = [cachePath() stringByAppendingPathComponent:claude ? @"claude" : @"codex"];
+Reports *scan(Provider source, BOOL five, ScanStats *stats) {
+    *stats = (ScanStats){0};
+    BOOL claude = source == Claude;
+    NSString *dir = [cachePath() stringByAppendingPathComponent:providerName(source)];
     errors = files = 0;
     bytes = 0;
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
@@ -280,10 +314,15 @@ Reports *scan(BOOL claude, ScanStats *stats) {
                                                attributes:nil
                                                     error:nil];
     NSMutableData *all = [NSMutableData data];
-    int failures = visitLogs(claude, ^(FTSENT *file) {
-        scanFile(file, dir, all, claude);
+    int failures = visitLogs(source, ^(FTSENT *file) {
+        if (source == GeminiCLI)
+            appendGeminiFile([NSString stringWithUTF8String:file->fts_path], all, stats);
+        else
+            scanFile(file, dir, all, claude);
     });
     errors += failures;
+    if (source == Gemini)
+        importGemini(source, all, stats);
     Event *events = all.mutableBytes;
     size_t count = all.length / sizeof(Event);
     if (count)
@@ -308,6 +347,16 @@ Reports *scan(BOOL claude, ScanStats *stats) {
         } else if (i && e.ms == events[i - 1].ms && e.cumulative &&
                    e.cumulative == events[i - 1].cumulative &&
                    !strncmp(e.model, events[i - 1].model, sizeof e.model))
+            continue;
+        if (e.percent >= 0)
+            stats->weekly = (Reading){e.ms / 1000, e.reset, e.percent};
+        if (e.shortPercent >= 0)
+            stats->shortTerm = (Reading){e.ms / 1000, e.shortReset, e.shortPercent};
+        if (five) {
+            e.percent = e.shortPercent;
+            e.reset = e.shortReset;
+        }
+        if (!e.total && e.percent < 0)
             continue;
         Count hour = e.ms / 3600000;
         if (!r || hour != r->hour) {
@@ -336,43 +385,60 @@ Reports *scan(BOOL claude, ScanStats *stats) {
         if (e.percent < 0)
             continue;
         BOOL gap = !prev.ms || e.ms - prev.ms > 1800000;
+        BOOL newHour = r->first < 0;
+        if (!newHour && e.ms != prev.ms)
+            r->flags &= ~Single;
+        if (newHour && gap && prev.ms && e.percent != prev.percent)
+            r->flags |= Interrupted;
         if (r->first < 0) {
             r->first = gap ? e.percent : prev.percent;
             if (gap)
-                r->flags |= Partial;
+                r->flags |= Partial | Single;
         }
-        if (prev.ms && e.reset && prev.reset && llabs(e.reset - prev.reset) > 90)
-            r->flags |= Reset;
-        else if (gap && prev.ms && e.percent != prev.percent)
+        if (prev.ms && e.reset && prev.reset && llabs(e.reset - prev.reset) > 90) {
+            BOOL scheduled = prev.reset >= prev.ms / 1000 && prev.reset <= e.ms / 1000;
+            if (scheduled || e.percent < prev.percent) {
+                r->boundary = scheduled ? prev.reset : e.ms / 1000;
+                r->estimated = !scheduled;
+            }
+            // A reset well before this hour does not invalidate subsequent
+            // within-hour changes. The first fresh reading becomes the baseline.
+            if (newHour && scheduled && prev.reset <= hour * 3600) {
+                r->flags |= Partial | Single;
+                r->first = e.percent;
+            } else
+                r->flags |= Reset;
+        } else if (gap && !newHour && prev.ms && e.percent != prev.percent)
             r->flags |= Gap;
-        else if (prev.ms && e.percent < prev.percent)
+        else if (!gap && prev.ms && e.percent < prev.percent)
             r->flags |= Reversal;
         r->last = e.percent;
         r->seen = e.ms / 1000;
         r->reset = e.reset;
         prev = e;
     }
-    *stats = (ScanStats){files, errors, bytes};
+    stats->files += files;
+    stats->errors += errors;
+    stats->bytes += bytes;
     // The quota belongs to the account. Never assign a shared hour to one model.
     const Hour *aggregate = rows.bytes;
-    if (!claude)
-        for (NSMutableData *d in models.allValues) {
-            Hour *part = d.mutableBytes;
-            NSUInteger j = 0;
-            for (NSUInteger i = 0; i < d.length / sizeof(Hour); i++) {
-                while (aggregate[j].hour < part[i].hour)
-                    j++;
-                if (aggregate[j].total == part[i].total)
-                    part[i] = aggregate[j];
-                else
-                    part[i].flags = Mixed;
-            }
+    for (NSMutableData *d in models.allValues) {
+        Hour *part = d.mutableBytes;
+        NSUInteger j = 0;
+        for (NSUInteger i = 0; i < d.length / sizeof(Hour); i++) {
+            while (aggregate[j].hour < part[i].hour)
+                j++;
+            if (aggregate[j].total == part[i].total)
+                part[i] = aggregate[j];
+            else
+                part[i].flags = Mixed;
         }
+    }
     models[@""] = rows;
     return [models copy];
 }
 BOOL valid(Hour r) {
-    return r.first >= 0 && r.last >= r.first && !(r.flags & (Gap | Reset | Mixed));
+    return r.first >= 0 && r.last >= r.first && !(r.flags & (Gap | Reset | Mixed | Single));
 }
 double perPoint(Hour r) {
     return valid(r) && r.total > 0 && r.last > r.first ? r.total / (r.last - r.first) : NAN;
@@ -399,6 +465,8 @@ double rollingRate(const Hour *rows, NSUInteger i) {
     double points = 0, tokens = 0;
     for (NSUInteger j = i - 2; j <= i; j++) {
         Hour r = rows[j];
+        if (j > i - 2 && (r.boundary || (r.flags & Interrupted)))
+            return NAN;
         if (r.hour != rows[i].hour - (Count)(i - j) || !valid(r) || r.total <= 0)
             return NAN;
         points += r.last - r.first;
@@ -416,9 +484,14 @@ NSString *stamp(Count seconds, NSString *format) {
     df.dateFormat = format;
     return [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:seconds]];
 }
-NSString *csv(NSData *data) {
+NSString *csv(NSData *data, BOOL five) {
     NSMutableString *s = [@"KST,total,cached,uncached_input,output,T3,weekly_start,weekly_end,change_pp,pp_"
                           @"per_million,flags,tokens_per_pp,tokens_per_pp_3h\n" mutableCopy];
+    if (five)
+        [s replaceOccurrencesOfString:@"weekly_"
+                           withString:@"five_hour_"
+                              options:0
+                                range:NSMakeRange(0, s.length)];
     const Hour *a = data.bytes;
     for (NSUInteger i = 0; i < data.length / sizeof(Hour); i++) {
         Hour r = a[i];
@@ -434,9 +507,10 @@ NSString *csv(NSData *data) {
         [s appendString:@","];
         if (valid(r) && r.total)
             [s appendFormat:@"%.5f", (r.last - r.first) * 1e6 / r.total];
-        [s appendFormat:@",%@%@%@%@%@,", r.flags & Partial ? @"partial " : @"",
+        [s appendFormat:@",%@%@%@%@%@%@,", r.flags & Partial ? @"partial " : @"",
                         r.flags & Gap ? @"gap " : @"", r.flags & Reset ? @"reset " : @"",
-                        r.flags & Reversal ? @"reversal" : @"", r.flags & Mixed ? @"mixed" : @""];
+                        r.flags & Reversal ? @"reversal" : @"", r.flags & Mixed ? @"mixed" : @"",
+                        r.flags & Single ? @"single" : @""];
         double rate = perPoint(r), rolling = rollingRate(a, i);
         if (isfinite(rate))
             [s appendFormat:@"%lld", llround(rate)];
@@ -458,5 +532,5 @@ NSString *codexHome(void) {
 NSString *cachePath(void) {
     return NSProcessInfo.processInfo.environment[@"TUSD_CACHE"]
                ?: [NSHomeDirectory() stringByAppendingString:
-                                         @"/Library/Caches/io.github.token-usage-shitting-detector/v2"];
+                                         @"/Library/Caches/io.github.token-usage-shitting-detector/v3"];
 }

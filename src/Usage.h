@@ -2,14 +2,23 @@
 #import <CoreServices/CoreServices.h>
 #import <Foundation/Foundation.h>
 typedef long long Count;
+typedef NS_ENUM(NSInteger, Provider) { Codex, Claude, Gemini, GeminiCLI };
 typedef struct {
+    Count seen, reset;
+    double used;
+} Reading;
+typedef struct {
+    Count boundary;
+    BOOL estimated;
     Count hour, total, cached, input, output, t3, seen, reset;
     double first, last;
     int flags;
 } Hour;
-enum { Partial = 1, Gap = 2, Reset = 4, Reversal = 8, Mixed = 16 };
+enum { Partial = 1, Gap = 2, Reset = 4, Reversal = 8, Mixed = 16, Single = 32, Interrupted = 64 };
 typedef struct {
     int files, errors;
+    Reading weekly, shortTerm;
+    BOOL quotaError;
     Count bytes;
 } ScanStats;
 NSString *codexHome(void);
@@ -17,7 +26,7 @@ NSString *cachePath(void);
 // Call from a single serial queue. Results contain an ordered array of Hour records.
 typedef NSDictionary<NSString *, NSData *> Reports;
 // Empty key = all models. Each other key contains one model's hourly rows.
-Reports *scan(BOOL claude, ScanStats *stats);
+Reports *scan(Provider source, BOOL five, ScanStats *stats);
 NSString *claudeHome(void);
 typedef struct {
     Count tokens;
@@ -31,9 +40,25 @@ double rollingRate(const Hour *rows, NSUInteger i);
 NSDictionary *t3Summary(void);
 NSString *t3Path(void);
 NSString *t3CSV(NSDictionary *summary);
-void setWatchSource(BOOL claude);
+void setWatchSource(Provider source);
+NSString *providerName(Provider source);
+NSString *providerLogs(void);
+NSString *geminiHome(void);
+NSString *geminiSnapshot(void);
+typedef struct {
+    Count at;
+    BOOL estimated;
+} Boundary;
+typedef struct {
+    Pool before, after;
+    Count allBefore, allAfter;
+    int hours;
+} Comparison;
+NSData *boundaries(NSData *rows);
+Comparison compareReset(NSData *data, Boundary b, int hours, Count now);
+NSString *resetCSV(NSData *data, Count now);
 BOOL valid(Hour r);
 NSString *stamp(Count seconds, NSString *format);
-NSString *csv(NSData *data);
+NSString *csv(NSData *data, BOOL five);
 void startWatching(dispatch_block_t onChange);
-NSData *logSnapshot(BOOL claude);
+NSData *logSnapshot(Provider source);

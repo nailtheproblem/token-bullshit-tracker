@@ -6,7 +6,9 @@
 @property Dashboard *view;
 @property Control *next, *back, *latest, *exportButton;
 @property BOOL busy, pending;
-@property Control *picker;
+@property Control *picker, *windowPicker;
+@property NSArray<Control *> *providers;
+@property NSDictionary *summary;
 @property NSArray<Control *> *tabs;
 @property Reports *reports;
 @property NSString *model;
@@ -24,49 +26,81 @@
 }
 - (void)layout {
     _view.now = time(NULL);
-    _view.data = _reports ? (_reports[_model] ?: [NSData data]) : nil;
-    BOOL snapshot = _view.mode == ModelsMode;
-    _picker.hidden = snapshot;
-    _picker.title = [NSString stringWithFormat:@"%@   /   %@", _view.claude ? @"Claude Code" : @"Codex",
-                                               _model.length ? _model : @"All models"];
+    _view.account = _reports[@""];
+    BOOL models = _view.mode == ModelsMode, resets = _view.mode == ResetMode;
+    _view.data = _reports ? (resets ? _view.account : (_reports[_model] ?: NSData.data)) : nil;
+    _view.snapshot = _summary;
+    _picker.hidden = models || resets;
+    _windowPicker.hidden = models || _view.source == GeminiCLI;
+    _windowPicker.enabled = _view.five || _view.stats.shortTerm.seen > 0;
+    _windowPicker.toolTip = _windowPicker.enabled ? @"Switch between weekly and 5-hour quota"
+                                                  : @"No 5-hour readings in the available logs";
+    _windowPicker.title = _view.five ? @"5 hours" : @"Weekly";
+    _windowPicker.accessibilityLabel = _windowPicker.title;
+    _picker.title = _model.length               ? _model
+                    : _view.source == GeminiCLI ? @"Gemini CLI"
+                    : _view.source == Gemini    ? @"Antigravity · All models"
+                                                : @"All models";
     _picker.accessibilityLabel = _picker.title;
-    _picker.needsDisplay = YES;
-    for (Control *button in _tabs) {
-        button.primary = button.tag == _view.mode;
-        button.enabled = YES;
-        if (button.tag == RateMode)
-            button.toolTip = _view.claude ? @"Switch to Codex for observed weekly quota changes"
-                                          : @"Tokens per percentage point of weekly Codex quota";
-        button.needsDisplay = YES;
+    for (Control *b in _tabs) {
+        b.primary = b.tag == _view.mode;
+        b.enabled = _view.source != GeminiCLI || (b.tag != RateMode && b.tag != ResetMode);
+        b.needsDisplay = YES;
     }
+    for (Control *b in _providers) {
+        b.primary = b.tag == (_view.source == GeminiCLI ? Gemini : _view.source);
+        b.needsDisplay = YES;
+    }
+    NSInteger n = boundaries(_view.account).length / sizeof(Boundary);
+    _view.resetIndex = MIN(_view.resetIndex, MAX(0, (int)n - 1));
     [_view update];
     const Hour *a = _view.data.bytes;
-    _next.enabled = _latest.enabled = !snapshot && _view.offset > 0;
-    _back.enabled =
-        !snapshot && _view.data.length && a[0].hour < _view.now / 3600 + 1 - 24 * (_view.offset + 1);
-    _exportButton.enabled = snapshot ? [_view.snapshot[@"daily"] count] > 0 : _view.data.length > 0;
-    _exportButton.toolTip =
-        snapshot ? @"Export daily T3 model totals" : @"Export all hours for the selected source and model";
+    _next.enabled = _latest.enabled = !models && (resets ? _view.resetIndex > 0 : _view.offset > 0);
+    _back.enabled = !models && (resets ? _view.resetIndex + 1 < n
+                                       : _view.data.length &&
+                                             a[0].hour < _view.now / 3600 + 1 - 24 * (_view.offset + 1));
+    _next.toolTip = resets ? @"More recent reset" : @"Next 24 hours";
+    _back.toolTip = resets ? @"Earlier reset" : @"Previous 24 hours";
+    _latest.toolTip = resets ? @"Latest reset" : @"Latest 24 hours";
+    _exportButton.enabled = models   ? [_summary[@"daily"] count] > 0
+                            : resets ? n > 0
+                                     : _view.data.length > 0;
+    _exportButton.toolTip = models   ? @"Export T3 daily totals"
+                            : resets ? @"Export reset comparisons"
+                                     : @"Export hourly usage";
 }
 - (void)showTab:(NSButton *)button {
-    if (button.tag == RateMode && _view.claude)
-        [self selectSource:NO model:@""];
     _view.mode = button.tag;
     [self layout];
     [_view scrollPoint:NSZeroPoint];
 }
-- (void)selectSource:(BOOL)claude model:(NSString *)model {
-    BOOL changed = _view.claude != claude;
+- (void)selectSource:(Provider)source model:(NSString *)model {
     _model = model;
-    if (changed) {
-        _view.claude = claude;
-        _view.offset = 0;
+    if (_view.source != source) {
+        _view.source = source;
+        _view.offset = _view.resetIndex = 0;
+        _view.five = NO;
         _reports = nil;
-        if (claude)
+        _view.stats = (ScanStats){0};
+        _view.failed = NO;
+        if (source == GeminiCLI || source == Gemini || _view.mode == ModelsMode)
             _view.mode = UsageMode;
-        setWatchSource(claude);
+        setWatchSource(source);
         [self refresh];
     }
+    [self layout];
+}
+- (void)selectProvider:(NSButton *)b {
+    if (_view.mode == ModelsMode)
+        _view.mode = UsageMode;
+    [self selectSource:b.tag model:@""];
+    [_view scrollPoint:NSZeroPoint];
+}
+- (void)toggleWindow:(id)sender {
+    _view.five = !_view.five;
+    _view.resetIndex = 0;
+    _reports = nil;
+    [self refresh];
     [self layout];
 }
 - (void)choose:(NSMenuItem *)item {
@@ -74,34 +108,28 @@
 }
 - (void)showPicker:(NSButton *)sender {
     NSMenu *menu = [NSMenu new];
-    for (int provider = 0; provider < 2; provider++) {
-        if (provider)
+    NSArray *sources = _view.source >= Gemini ? @[ @(Gemini), @(GeminiCLI) ] : @[ @(_view.source) ];
+    for (NSNumber *choice in sources) {
+        Provider provider = choice.integerValue;
+        if (menu.numberOfItems)
             [menu addItem:NSMenuItem.separatorItem];
-        NSString *name = provider ? @"Claude Code" : @"Codex";
-        if (@available(macOS 14.0, *)) {
+        NSString *name = provider == Gemini ? @"Antigravity" : providerName(provider);
+        if (@available(macOS 14.0, *))
             [menu addItem:[NSMenuItem sectionHeaderWithTitle:name]];
-        } else {
+        else
             [menu addItemWithTitle:name action:nil keyEquivalent:@""].enabled = NO;
-        }
-        NSMutableSet *choices = [NSMutableSet setWithObject:@""];
-        if (provider == _view.claude && _reports.count) {
-            [choices addObjectsFromArray:_reports.allKeys];
-            [choices addObject:_model];
-        } else {
-            for (NSDictionary *row in _view.snapshot[@"models"]) {
-                if ([row[@"provider"] isEqual:provider ? @"claude" : @"codex"])
-                    [choices addObject:row[@"model"]];
-            }
-        }
-        NSArray *keys = [choices.allObjects sortedArrayUsingSelector:@selector(compare:)];
+        NSArray *keys = provider == _view.source && _reports.count
+                            ? [_reports.allKeys sortedArrayUsingSelector:@selector(compare:)]
+                            : @[ @"" ];
         for (NSString *model in keys) {
-            NSMenuItem *item = [menu addItemWithTitle:model.length ? model : @"All models"
-                                               action:@selector(choose:)
-                                        keyEquivalent:@""];
+            NSMenuItem *item = [menu
+                addItemWithTitle:model.length ? model : [name stringByAppendingString:@" · All models"]
+                          action:@selector(choose:)
+                   keyEquivalent:@""];
             item.target = self;
             item.tag = provider;
             item.representedObject = model;
-            item.state = provider == _view.claude && [model isEqual:_model] ? NSControlStateValueOn
+            item.state = provider == _view.source && [model isEqual:_model] ? NSControlStateValueOn
                                                                             : NSControlStateValueOff;
         }
     }
@@ -115,22 +143,35 @@
         return;
     }
     _busy = YES;
-    BOOL claude = _view.claude;
+    _view.loading = YES;
+    Provider source = _view.source;
+    BOOL five = _view.five;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
             ScanStats stats;
-            Reports *reports = scan(claude, &stats);
-            NSDictionary *snapshot = t3Summary();
+            Reports *reports = scan(source, five, &stats);
+            NSDictionary *summary = t3Summary();
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.busy = NO;
-                if (claude == self.view.claude &&
-                    (![reports isEqual:self.reports] || ![snapshot isEqual:self.view.snapshot] ||
-                     self.view.failed != (stats.errors != 0))) {
-                    self.reports = reports;
-
-                    self.view.snapshot = snapshot;
-                    self.view.failed = stats.errors != 0;
-                    [self layout];
+                self.view.loading = NO;
+                if (source == self.view.source && five == self.view.five) {
+                    ScanStats old = self.view.stats;
+                    if (![reports isEqual:self.reports] || ![summary isEqual:self.summary] ||
+                        self.view.failed != (stats.errors != 0) || old.quotaError != stats.quotaError ||
+                        old.weekly.seen != stats.weekly.seen ||
+                        old.shortTerm.seen != stats.shortTerm.seen) {
+                        if (!self.reports && source == GeminiCLI && reports[@""].length) {
+                            NSData *all = reports[@""];
+                            const Hour *a = all.bytes;
+                            self.view.offset = MAX(
+                                0, (int)((time(NULL) / 3600 - a[all.length / sizeof(Hour) - 1].hour) / 24));
+                        }
+                        self.reports = reports;
+                        self.view.stats = stats;
+                        self.summary = summary;
+                        self.view.failed = stats.errors != 0;
+                        [self layout];
+                    }
                 }
                 if (self.pending) {
                     self.pending = NO;
@@ -141,14 +182,24 @@
     });
 }
 - (void)move:(NSButton *)b {
-    _view.offset = b.tag ? MAX(0, _view.offset + (int)b.tag) : 0;
+    if (_view.mode == ResetMode)
+        _view.resetIndex = b.tag ? MAX(0, _view.resetIndex + (int)b.tag) : 0;
+    else
+        _view.offset = b.tag ? MAX(0, _view.offset + (int)b.tag) : 0;
     [self layout];
 }
 - (void)save:(id)sender {
+    if (!_exportButton.enabled)
+        return;
     NSSavePanel *p = [NSSavePanel savePanel];
-    BOOL models = _view.mode == ModelsMode;
-    NSString *contents = models ? t3CSV(_view.snapshot) : csv(_view.data);
-    p.nameFieldStringValue = models ? @"t3-models.csv" : @"token-usage.csv";
+    BOOL models = _view.mode == ModelsMode, resets = _view.mode == ResetMode;
+    NSString *contents = models   ? t3CSV(_view.snapshot)
+                         : resets ? resetCSV(_view.account, _view.now)
+                                  : csv(_view.data, _view.five);
+    p.nameFieldStringValue =
+        models ? @"t3-models.csv"
+               : [NSString stringWithFormat:@"%@-%@-%@.csv", providerName(_view.source),
+                                            _view.five ? @"5h" : @"weekly", resets ? @"resets" : @"usage"];
     [p beginSheetModalForWindow:_window
               completionHandler:^(NSModalResponse result) {
                   if (result != NSModalResponseOK)
@@ -168,7 +219,7 @@
               width:(int)width
              action:(SEL)action
                 tag:(int)tag {
-    Control *b = [[Control alloc] initWithFrame:NSMakeRect(x, 24, width, 36)];
+    Control *b = [[Control alloc] initWithFrame:NSMakeRect(x, 15, width, 36)];
     b.title = name;
     b.target = self;
     b.action = action;
@@ -185,71 +236,89 @@
     _view = [[Dashboard alloc] initWithFrame:NSMakeRect(0, 0, Width, 744)];
     _back = [self button:@""
                   symbol:@"chevron.left"
-                     tip:@"Previous 24 hours"
-                       x:579
-                   width:37
+                     tip:@"Previous"
+                       x:26
+                   width:31
                   action:@selector(move:)
                      tag:1];
-    _latest = [self button:@"Latest"
-                    symbol:nil
-                       tip:@"Latest 24 hours"
-                         x:620
-                     width:65
-                    action:@selector(move:)
-                       tag:0];
+    _latest = [self button:@"Latest" symbol:nil tip:@"Latest" x:59 width:64 action:@selector(move:) tag:0];
     _next = [self button:@""
                   symbol:@"chevron.right"
-                     tip:@"Next 24 hours"
-                       x:689
-                   width:37
+                     tip:@"Next"
+                       x:125
+                   width:31
                   action:@selector(move:)
                      tag:-1];
+    for (Control *b in @[ _back, _latest, _next ]) {
+        NSRect f = b.frame;
+        f.origin.y = 119;
+        f.size.height = 30;
+        b.frame = f;
+    }
     [self button:@""
           symbol:@"arrow.clockwise"
              tip:@"Refresh usage"
-               x:738
-           width:37
+               x:743
+           width:38
           action:@selector(refresh)
              tag:0];
     _exportButton = [self button:@"Export CSV"
                           symbol:@"arrow.down.to.line"
-                             tip:@"Export all hourly records"
-                               x:786
-                           width:132
+                             tip:@"Export usage"
+                               x:788
+                           width:130
                           action:@selector(save:)
                              tag:0];
     _exportButton.primary = YES;
     _model = @"";
-    _view.mode = RateMode;
-    NSMutableArray *tabs = [NSMutableArray array];
-    NSArray *titles = @[ @"Usage", @"Tokens / 1 pp", @"T3 models" ];
-    NSArray *tips = @[
-        @"Hourly token counts", @"Tokens per percentage point of weekly Codex quota",
-        @"Provider and model totals from the latest T3 Code snapshot"
-    ];
-    int x = 27;
+    _view.mode = UsageMode;
+    NSMutableArray *tabs = [NSMutableArray array], *providers = [NSMutableArray array];
     for (int i = 0; i < 3; i++) {
-        int width = (int[]){75, 117, 105}[i];
+        Control *b = [self button:providerName(i)
+                           symbol:nil
+                              tip:providerName(i)
+                                x:0
+                            width:90
+                           action:@selector(selectProvider:)
+                              tag:i];
+        b.frame = NSMakeRect(380 + 91 * i, 17, 90, 32);
+        b.segment = YES;
+        [providers addObject:b];
+    }
+    _providers = providers;
+    NSArray *titles = @[ @"Overview", @"Tokens / 1 pp", @"T3 models", @"Resets" ];
+    int x = 27;
+    for (NSNumber *n in @[ @0, @1, @3, @2 ]) {
+        int i = n.intValue, width = (int[]){77, 108, 88, 63}[i];
         Control *tab = [self button:titles[i]
                              symbol:nil
-                                tip:tips[i]
+                                tip:titles[i]
                                   x:x
                               width:width
                              action:@selector(showTab:)
                                 tag:i];
-        tab.frame = NSMakeRect(x, 78, width, 34);
-        x += width + 6;
+        tab.frame = NSMakeRect(x, 66, width, 43);
+        tab.tab = YES;
+        x += width + 19;
         [tabs addObject:tab];
     }
-    _tabs = tabs;
+    _tabs = @[ tabs[0], tabs[1], tabs[3], tabs[2] ];
+    _windowPicker = [self button:@""
+                          symbol:@"arrow.left.arrow.right"
+                             tip:@"Switch weekly and five-hour quota"
+                               x:0
+                           width:105
+                          action:@selector(toggleWindow:)
+                             tag:0];
+    _windowPicker.frame = NSMakeRect(545, 72, 105, 32);
     _picker = [self button:@""
                     symbol:@"chevron.down"
-                       tip:@"Select a provider or recorded model"
-                         x:564
-                     width:354
+                       tip:@"Select model or Gemini source"
+                         x:0
+                     width:260
                     action:@selector(showPicker:)
                        tag:0];
-    _picker.frame = NSMakeRect(564, 78, 354, 34);
+    _picker.frame = NSMakeRect(657, 72, 261, 32);
     [self layout];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -265,10 +334,10 @@
     _window.contentMaxSize = NSMakeSize(Width, ToolbarHeight + TableY + 24 * RowHeight + 82);
     _window.titleVisibility = NSWindowTitleHidden;
     _window.titlebarAppearsTransparent = YES;
-    _window.backgroundColor = rgb(0x10151d);
+    _window.backgroundColor = rgb(0xffffff);
     _window.releasedWhenClosed = NO;
     _window.title = product;
-    _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:_window.contentView.bounds];
     scroll.hasVerticalScroller = YES;
     scroll.scrollerStyle = NSScrollerStyleOverlay;

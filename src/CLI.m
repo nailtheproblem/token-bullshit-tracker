@@ -3,12 +3,15 @@
 #include <unistd.h>
 
 static NSString *model = @"";
-static BOOL claude, listModels;
+static Provider source;
+static BOOL five, listModels, resets;
 static int report(BOOL watch) {
     @autoreleasepool {
         double start = NSProcessInfo.processInfo.systemUptime;
         ScanStats stats = {0};
-        Reports *reports = scan(claude, &stats);
+        Reports *reports = scan(source, five, &stats);
+        if (stats.quotaError)
+            fprintf(stderr, "Gemini quota unavailable. Check agy usage --json.\n");
         if (listModels) {
             for (NSString *name in [reports.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
                 if (name.length)
@@ -21,6 +24,10 @@ static int report(BOOL watch) {
             fprintf(stderr, "Model unavailable. Use --models to list recorded models.\n");
             return 2;
         }
+        if (resets) {
+            printf("%s", resetCSV(d, time(NULL)).UTF8String);
+            return stats.errors ? 1 : 0;
+        }
         if (watch) {
             static NSData *previous;
             if (previous && [previous isEqualToData:d] && !stats.errors)
@@ -30,9 +37,13 @@ static int report(BOOL watch) {
                 printf("\033[2J\033[H");
             printf("Token usage shitting detector    %s KST\n\n",
                    stamp(time(NULL), @"MMM d HH:mm:ss").UTF8String);
-            printf("%s  /  %s\n", claude ? "Claude Code" : "Codex",
+            printf("%s  /  %s\n", providerName(source).UTF8String,
                    model.length ? model.UTF8String : "All models");
-            printf("Hour (KST)        Total tokens   Cached input       Output   Weekly used    Delta    "
+            Reading reading = five ? stats.shortTerm : stats.weekly;
+            if (reading.seen)
+                printf("%s quota  %.2f%% used    Sampled %s KST\n", five ? "5-hour" : "Weekly",
+                       reading.used, stamp(reading.seen, @"MMM dd HH:mm").UTF8String);
+            printf("Hour (KST)        Total tokens   Cached input       Output   Quota used     Delta    "
                    "pp / 1M   Tokens / 1 pp    3h pooled\n");
             const Hour *a = d.bytes;
             int n = (int)(d.length / sizeof(Hour));
@@ -75,7 +86,7 @@ static int report(BOOL watch) {
             }
             fflush(stdout);
         } else
-            printf("%s", csv(d).UTF8String);
+            printf("%s", csv(d, five).UTF8String);
         fprintf(stderr, "%d files, %lld log bytes read, %d errors, %.2f ms\n", stats.files, stats.bytes,
                 stats.errors, (NSProcessInfo.processInfo.systemUptime - start) * 1000);
         return stats.errors ? 1 : 0;
@@ -93,19 +104,28 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i], "--models"))
                 listModels = YES;
             else if (!strcmp(argv[i], "--claude"))
-                claude = YES;
+                source = Claude;
+            else if (!strcmp(argv[i], "--gemini"))
+                source = Gemini;
+            else if (!strcmp(argv[i], "--gemini-cli"))
+                source = GeminiCLI;
+            else if (!strcmp(argv[i], "--5h"))
+                five = YES;
+            else if (!strcmp(argv[i], "--resets"))
+                resets = YES;
             else if (!strcmp(argv[i], "--t3"))
                 t3 = YES;
             else if (!strcmp(argv[i], "--model") && i + 1 < argc)
                 model = [NSString stringWithUTF8String:argv[++i]];
             else {
-                puts("Usage: tusd [--claude] [--models | --model NAME] [--csv | --watch]\n"
+                puts("Usage: tusd [--claude | --gemini | --gemini-cli] [--5h] [--resets] [--models | "
+                     "--model NAME] [--csv | --watch]\n"
                      "       tusd --t3    Export daily T3 Code model totals from its local snapshot");
                 return strcmp(argv[i], "--help") ? 2 : 0;
             }
         }
         if (t3) {
-            if (watch || claude || listModels || model.length)
+            if (watch || source || five || resets || listModels || model.length)
                 return 2;
             NSDictionary *summary = t3Summary();
             if (!summary.count) {
@@ -115,9 +135,13 @@ int main(int argc, char **argv) {
             printf("%s", t3CSV(summary).UTF8String);
             return 0;
         }
+        if (source == GeminiCLI && (five || resets))
+            return 2;
+        if (resets && (watch || listModels || model.length))
+            return 2;
         if (!watch || listModels)
             return report(NO);
-        setWatchSource(claude);
+        setWatchSource(source);
         startWatching(^{
             report(YES);
         });

@@ -49,6 +49,8 @@ class ScanTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.env = dict(os.environ, CODEX_HOME=tmp.name, CLAUDE_CONFIG_DIR=tmp.name,
                         TUSD_T3_SUMMARY=str(self.root / "summary.json"), TUSD_CACHE=str(self.root / "cache"))
+        self.env.update(TUSD_PROVIDER_LOGS=str(self.root / "provider"), TUSD_GEMINI_HOME=tmp.name,
+                        TUSD_GEMINI_CACHE=str(self.root / "agy.json"), TUSD_AGY=str(self.root / "mock-agy"))
         self.log = self.root / "sessions" / "test.jsonl"
         self.log.parent.mkdir()
         self.archive = self.root / "archived_sessions"
@@ -223,6 +225,100 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(row["model"], "example-gemini")
         self.assertNotIn("sourcePath", row)
         self.assertEqual(self.scan(), [])
+
+    def test_dual_codex_windows(self):
+        events = [sample("02:10", 10, 100), sample("02:20", 11, 200)]
+        for i, event in enumerate(events):
+            event["payload"]["rate_limits"]["secondary"] = {
+                "window_minutes": 300, "used_percent": 13 + i * 4,
+                "resets_at": 1800000000,
+            }
+        self.append(*events)
+        self.assertEqual(self.rows()[0]["change_pp"], "1")
+        self.assertEqual(self.rows("--5h")[0]["change_pp"], "4")
+        self.assertEqual(self.rows("--5h")[0]["five_hour_end"], "17")
+
+    def test_claude_t3_windows_and_attribution(self):
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc).replace(minute=20, second=0, microsecond=0) - timedelta(hours=2)
+        directory = self.root / "provider"
+        directory.mkdir()
+        projects = self.root / "projects"
+        projects.mkdir()
+        def limit(m, used, short, provider="claudeAgent"):
+            when = (now + timedelta(minutes=m)).isoformat()
+            info = {"unifiedWindows": {
+                "five_hour": {"utilization": short, "resetsAt": 2000000000},
+                "seven_day": {"utilization": used, "resetsAt": 2000300000},
+            }}
+            payload = {"type": "rate_limit_event", "written_at": when, "rate_limit_info": info}
+            event = {"provider": provider, "event": {"direction": "incoming", "payload": payload}}
+            return f"[{when}] NTIVE: " + json.dumps(event) + "\n"
+        path = directory / "events.local.log"
+        path.write_text(limit(0, .10, .30) + limit(2, .12, .35) + limit(3, .90, .95, "codex"))
+        self.append({"type": "assistant", "timestamp": now.isoformat(),
+                     "message": {"id": "A", "model": "test", "usage": {"input_tokens": 600}}},
+                    path=projects / "test.jsonl")
+        row, = self.rows("--claude", "--model", "test")
+        self.assertEqual(row["change_pp"], "2")
+        self.assertEqual(row["tokens_per_pp"], "300")
+        self.assertEqual(self.rows("--claude", "--5h")[0]["change_pp"], "5")
+        self.assertEqual(self.scan(), [])
+        with path.open("a") as f:
+            f.write(limit(4, .13, .39))
+        self.assertEqual(self.rows("--claude")[0]["change_pp"], "3")
+
+    def test_gemini_quota_and_cli_isolation(self):
+        import time
+        script = self.root / "mock-agy"
+        sample_data = {"command": {"data": {"groups": [{"buckets": [
+            {"id": "gemini-weekly", "remaining_fraction": .83, "reset_time": "2030-01-01T08:00:00Z"},
+            {"id": "gemini-5h", "remaining_fraction": .55},
+            {"id": "3p-weekly", "remaining_fraction": .05},
+        ]}]}}}
+        script.write_text("#!/bin/sh\nprintf '%s' '" + json.dumps(sample_data) + "'\n")
+        script.chmod(0o700)
+        cache = self.root / "agy.json"
+        record = [int(time.time()*1000), 0, 1, 20, 50, 0, 30, 12, "id"]
+        cache.write_text(json.dumps({"version": 1, "strings": ["gemini-test"],
+                                    "databases": {"db": {"c": [record, record]}}}))
+        self.env.update(TUSD_AGY=str(script), TUSD_GEMINI_CACHE=str(cache))
+        result = self.rows("--gemini")
+        self.assertEqual(sum(int(row["total"]) for row in result), 100)
+        self.assertEqual(result[-1]["weekly_end"], "17")
+        script.unlink()
+        self.assertEqual(self.rows("--gemini", "--5h")[-1]["five_hour_end"], "45")
+        folder = self.root / "tmp" / "repo" / "chats"
+        folder.mkdir(parents=True)
+        message = {"type": "gemini", "timestamp": "2026-01-01T05:10:00Z", "model": "gemini-test",
+                   "tokens": {"input": 22, "cached": 12, "output": 5, "thoughts": 10, "total": 37}}
+        (folder / "session-one.json").write_text(json.dumps({"messages": [message]}))
+        row, = self.rows("--gemini-cli")
+        self.assertEqual(row["total"], "37")
+        self.assertEqual(row["weekly_end"], "")
+        self.assertEqual(row["uncached_input"], "10")
+
+    def test_matched_hours_skip_partial_reset(self):
+        from datetime import datetime, timezone
+        boundary = int(datetime(2026, 1, 1, 3, 30, tzinfo=timezone.utc).timestamp())
+        self.append(sample("02:10", 60, 100, reset=boundary),
+                    sample("02:20", 62, 200, reset=boundary),
+                    sample("03:40", 0, 10000, tokens=9800, reset=boundary+604800),
+                    sample("04:05", 0, 10100, reset=boundary+604800),
+                    sample("04:15", 1, 10200, reset=boundary+604800))
+        before, after = self.rows("--resets")[:2]
+        self.assertEqual(before["timing"], "scheduled")
+        self.assertEqual(before["reset_kst"], "2026-01-01 12:30:00")
+        self.assertEqual(before["total_tokens"], "200")
+        self.assertEqual(after["total_tokens"], "200")
+        self.assertEqual(before["tokens_per_pp"], "100")
+        self.assertEqual(after["tokens_per_pp"], "200")
+
+    def test_schedule_shift_without_drop_is_not_a_reset(self):
+        self.append(sample("02:10", 60, 100), sample("02:15", 61, 200, reset=1800200000))
+        self.assertEqual(self.rows("--resets"), [])
+        self.append(sample("02:20", 0, 300, reset=1800300000))
+        self.assertEqual(self.rows("--resets")[0]["timing"], "observed")
 
     def test_live_update(self):
         self.append(sample("01:01", 21, 100))

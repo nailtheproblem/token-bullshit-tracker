@@ -30,6 +30,8 @@ int main(void) {
                       .first = used,
                       .last = used + change[i],
                       .reset = (end + 55) * 3600};
+            if (i == 0)
+                r.boundary = r.hour * 3600;
             r.cached = n - r.output - r.input;
             if (i == 10 || i == 17)
                 r.flags = Partial;
@@ -39,6 +41,13 @@ int main(void) {
         c.view.now += 1251;
         c.reports = @{@"" : data};
         c.view.data = data;
+        c.view.account = data;
+        c.view.stats = (ScanStats){.weekly = {c.view.now, (end + 55) * 3600, used},
+                                   .shortTerm = {c.view.now, (end + 4) * 3600, 23}};
+        c.view.mode = RateMode;
+        c.tabs[0].primary = NO;
+        c.tabs[1].primary = YES;
+        c.windowPicker.enabled = YES;
         c.exportButton.enabled = YES;
         c.back.enabled = YES;
         c.latest.enabled = c.next.enabled = NO;
@@ -50,18 +59,21 @@ int main(void) {
                                                       defer:NO];
         w.contentView = c.view;
         [c.view setFrameSize:frame.size];
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             if (i == 1) {
                 c.view.mode = UsageMode;
                 c.tabs[0].primary = YES;
                 c.tabs[1].primary = NO;
             } else if (i == 2) {
-                c.view.claude = YES;
-                c.picker.title = @"Claude Code   /   All models";
+                c.view.source = Claude;
+                c.providers[0].primary = NO;
+                c.providers[1].primary = YES;
+                c.picker.title = @"All models";
             } else if (i == 3) {
                 c.tabs[0].primary = NO;
                 c.tabs[2].primary = YES;
                 c.view.mode = ModelsMode;
+                c.windowPicker.hidden = YES;
                 c.picker.hidden = YES;
                 c.back.enabled = NO;
                 NSMutableArray *models = [NSMutableArray array];
@@ -83,12 +95,20 @@ int main(void) {
                     @"readAt" : @"2026-01-10T03:20:00Z"
                 };
             }
+            if (i == 4) {
+                c.view.mode = ResetMode;
+                c.tabs[2].primary = NO;
+                c.tabs[3].primary = YES;
+                c.windowPicker.hidden = NO;
+            }
             [c.view update];
             [c.view setFrameSize:frame.size];
             NSBitmapImageRep *image = [c.view bitmapImageRepForCachingDisplayInRect:frame];
             [c.view cacheDisplayInRect:frame toBitmapImageRep:image];
-            NSString *path =
-                @[ @"docs/dashboard.png", @"build/usage.png", @"build/claude.png", @"docs/models.png" ][i];
+            NSString *path = @[
+                @"docs/dashboard.png", @"build/usage.png", @"build/claude.png", @"docs/models.png",
+                @"docs/resets.png"
+            ][i];
             if (![[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path
                                                                                            atomically:YES])
                 return 1;

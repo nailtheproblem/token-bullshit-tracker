@@ -26,8 +26,8 @@ static inline void badge(NSRect r) {
     [transform scaleBy:r.size.width / 40];
     [NSGraphicsContext saveGraphicsState];
     [transform concat];
-    rounded(NSMakeRect(0, 0, 40, 40), 11, rgb(0x74efd0), nil);
-    NSColor *dark = rgb(0x092a27);
+    rounded(NSMakeRect(0, 0, 40, 40), 11, rgb(0x365be9), nil);
+    NSColor *dark = rgb(0xffffff);
     for (int i = 0; i < 3; i++) {
         CGFloat h = 9 + 5 * i;
         rounded(NSMakeRect(8 + 8.5 * i, 30 - h, 5.5, h), 2.75, dark, nil);

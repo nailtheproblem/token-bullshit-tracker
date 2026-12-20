@@ -1,12 +1,12 @@
 # Token usage shitting detector
 
-A native macOS monitor for Codex and Claude Code. Compare hourly token counts with changes in weekly Codex quota, filter by model and review provider totals from T3 Code. The terminal watcher runs independently of the app.
+A native macOS monitor for Codex, Claude Code and Gemini. Compare hourly token counts with quota readings and measure what changed after a quota reset. The terminal watcher runs independently of the app.
 
 ![Dashboard with synthetic Codex usage over 24 hourly buckets](docs/dashboard.png)
 
 ## Install
 
-Requires macOS 12 or later and the Xcode Command Line Tools. The app uses Objective-C, AppKit, Foundation and FSEvents. There are no third-party runtime dependencies.
+Requires macOS 12 or later and the Xcode Command Line Tools. The app uses Objective-C, AppKit, Foundation and FSEvents. Local reports use the system frameworks. Live Gemini quota requires an installed, signed-in Antigravity CLI.
 
 ```sh
 git clone https://github.com/nailtheproblem/token-usage-shitting-detector.git
@@ -19,21 +19,39 @@ The build signs the app locally. Installation writes the app to `~/Applications`
 
 ## Compare hourly usage
 
-**Tokens / 1 pp** opens by default. A move from 38% to 39% is one percentage point (pp). An hour with 50 million local tokens and a 2 pp increase gives 25 million tokens per point. Amber bars mark hours below the prior reference. A lower value means fewer local tokens were observed for each point consumed.
+**Overview** opens on Codex. Switch providers at the top of the window. The quota control switches between the weekly and five-hour windows when records exist. The model menu filters tokens within the selected source.
+
+| Source | Token records | Quota readings |
+| --- | --- | --- |
+| Codex | Local Codex sessions and archives | Weekly and five-hour windows when present in the logs |
+| Claude | Recent Claude Code assistant messages, including cache writes | Claude Agent SDK limit events saved by T3 Code |
+| Gemini | Gemini generations in the T3 Antigravity cache | The installed Antigravity CLI's Gemini group |
+| Gemini CLI | Local session files under the Gemini menu | Token counts only, isolated from Antigravity |
+
+**Tokens / 1 pp** compares quota efficiency. A move from 38% to 39% is one percentage point (pp). An hour with 50 million local tokens and a 2 pp increase gives 25 million tokens per point. Amber bars mark hours below the prior reference. A lower value means fewer local tokens were observed for each point consumed.
 
 | Metric | Calculation |
 | --- | --- |
-| Tokens / 1 pp | Local tokens divided by the increase in weekly quota usage. A flat reading has no hourly estimate. |
+| Tokens / 1 pp | Local tokens divided by the increase in the selected quota window. A flat reading has no hourly estimate. |
 | 3h pooled | The sum of tokens divided by the sum of changes across three consecutive eligible hours ending with that row. Includes hours with a flat reading. |
 | Prior 7 days | The same ratio across eligible hours in the seven days immediately before the displayed block. |
 | vs. prior 7d | The percentage difference between the hourly estimate and that reference. The top panel compares the entire displayed block with the reference. |
 
 The totals include cached input. An eligible hour has local tokens and comparable quota samples. A zero denominator, gap with a change, reset, negative net change or missing quota produces a dash. Each three-hour calculation requires all three hours to be eligible. The current hour is incomplete.
 
-**Usage** shows token volume, cached input, output and T3 Code activity. Select a provider and model from the menu at the right. The arrows move by 24 hours and **Latest** returns to the current hour. Hover over the chart for details. **Export CSV** saves the selected report across all available hours.
+The arrows move by 24 hours and **Latest** returns to the current hour. Hover over the chart for details. **Export CSV** saves the selected report across all available hours. Each quota reading belongs to its account. Single-model reports omit changes during hours shared by multiple models.
 
-- Codex reads local logs and tracks model changes within sessions. The weekly reading covers the entire account. In a single-model view, an hour shared with other models keeps its token counts and omits quota attribution. All-model totals still include that hour.
-- Claude Code reads the latest 168 hourly buckets on demand. Input includes cache writes. Its logs supply token counts without a weekly quota percentage. Selecting **Tokens / 1 pp** switches back to Codex.
+## Compare resets
+
+**Resets** compares total local activity and quota consumed per million tokens across equal intervals. The arrows switch between resets for the selected provider and window. The cards also show eligible hours and tokens per percentage point, from before to after. The comparison uses all models. The chart covers up to 24 hours on either side of a weekly reset and up to five hours for a five-hour reset. The table and CSV also include shorter and longer intervals as records permit.
+
+- A scheduled reset uses the prior deadline when it falls between two samples and a new deadline appears. A lower reading with a changed schedule before that deadline is marked **First observed**. The exact reset time and cause are unknown.
+- Each side uses the same number of completed clock hours. A partial reset hour is skipped. Adjacent resets limit the available span.
+- Total volume includes all local tokens. Quota intensity uses only eligible hours and equals the sum of percentage-point changes divided by eligible tokens in millions. Check coverage, cache mix and sample size before interpreting differences. A zero or missing rate on either side suppresses the relative change.
+
+![Reset comparison with synthetic data](docs/resets.png)
+
+## Model summary
 
 **T3 models** ranks provider and model totals from the latest local T3 Code summary, including Gemini through Antigravity when present. The snapshot has its own date range and refresh time. **Export CSV** saves the daily breakdown. This snapshot stays separate from the live totals to avoid double counting. T3 Code controls when the underlying cache is refreshed.
 
@@ -46,6 +64,11 @@ tusd --models                       # List recorded Codex models
 tusd --model MODEL_NAME --watch     # Follow one model until Control-C
 tusd --claude --models              # List recent Claude Code models
 tusd --claude --watch               # Follow Claude Code
+tusd --claude --5h                  # Five-hour Claude quota and local tokens
+tusd --gemini --watch               # Sample Antigravity Gemini quota and cache totals
+tusd --gemini-cli                   # Standalone Gemini CLI session totals
+tusd --resets                       # Compare Codex resets
+tusd --claude --resets              # Compare Claude weekly resets
 tusd --csv > usage.csv              # Hourly Codex counts and ratios
 tusd --t3 > models.csv              # T3 Code daily totals by provider and model
 ```
@@ -58,14 +81,15 @@ Each hour uses the net difference between comparable samples across concurrent s
 
 | Sample | Meaning |
 | --- | --- |
+| One reading | Only a baseline exists. No usage change is inferred. |
 | Partial | The first reading in the hour supplies the starting value. |
 | Dip | A reading fell temporarily. A negative net change is omitted. |
-| Gap | Usage changed across more than 30 minutes without a reading. The change is omitted. |
-| Reset | The recorded weekly reset time shifted by more than 90 seconds. The change is omitted. |
+| Gap | Usage changed across a gap longer than 30 minutes within the hour. A gap before a new hour starts a fresh baseline. |
+| Reset | The reset deadline shifted by more than 90 seconds. A window crossing is excluded from the rate. If the reset preceded the hour, a fresh baseline starts that hour. |
 | Mixed | More than one model contributed to the hour. No individual model receives that quota change. |
-| No quota | A token count exists without a weekly limit reading. |
+| No quota | A token count exists without a reading for the selected quota window. |
 
-The ratio is an observation. Rounding, delayed updates, different models, cached input, output mix and other devices can affect it. A single spike cannot establish a billing error. Use a single Codex account per log directory because the app combines all sessions there. Quota samples can be stale until the next Codex event.
+The ratio is an observation. Rounding, delayed updates, different models, cached input, output mix and other devices can affect it. A single spike cannot establish a billing error. Keep each source on one account. The app cannot identify account switches or distinguish them from a reset. Quota samples can be stale until the next provider event or refresh.
 
 ## Local data
 
@@ -73,17 +97,23 @@ The scanner reads newline-terminated JSONL records in `$CODEX_HOME/sessions` and
 
 Claude Code uses `$CLAUDE_CONFIG_DIR/projects`, defaulting to `~/.claude/projects`. The scanner deduplicates assistant records by message and request ID and recognizes the `t3-code` entrypoint. Live data is independent of the T3 snapshot.
 
+Only the most recent 168 hourly buckets of Claude activity are scanned. The quota source is decoded, incoming `rate_limit_event` records in `~/.t3/userdata/logs/provider/events.*.log*` (override with `TUSD_PROVIDER_LOGS`). The reader uses `unifiedWindows` utilization and deadlines. A missing or rotated log can leave token history without quota readings.
+
+Gemini runs `agy usage --json` on selection and samples roughly every five minutes while monitored. The installed CLI handles login and may contact Google. The app reads only the Gemini group, converts remaining fractions to percent used and saves up to 10,080 samples in its cache. No historical quota is inferred from token logs. Set `TUSD_AGY` to the absolute path of a trusted CLI if it is outside the default installation paths.
+
+Hourly Antigravity tokens come from T3 Code's optional `usage-antigravity-cache-v1.json` file in `~/.t3/userdata` (override with `TUSD_GEMINI_CACHE`). Matching generation IDs are deduplicated. This local snapshot can lag the CLI quota and may include other Antigravity installations. Gemini CLI sessions use `~/.gemini/tmp/*/chats/session-*.json` or JSONL (override the Gemini home with `TUSD_GEMINI_HOME`). Files above 16 MiB are skipped. Opening the Gemini CLI view jumps to its most recent local activity.
+
 The optional T3 view reads the latest summary in `~/.t3/userdata/usage-summary-cache-v1.json` or the file named by `TUSD_T3_SUMMARY`. Cache format changes can affect compatibility. The app ignores source paths and pricing data.
 
-The first scan reads the logs in bounded chunks. Later scans resume from a saved byte offset, merge cached usage events and process appended lines. FSEvents batches changes over a few seconds. A metadata check every five seconds catches writes that do not trigger a fresh notification, including appends to open files. The scanner expects append-only logs and skips oversized event lines of roughly 32 KiB for Codex or 1 MiB for Claude Code. For an in-place log rewrite, clear the cache before reopening.
+The first Codex or Claude scan reads the logs in bounded chunks. Later scans resume from a saved byte offset, merge cached usage events and process appended lines. FSEvents batches changes over a few seconds. A metadata check every five seconds catches writes that do not trigger a fresh notification, including appends to open files. The scanner expects append-only logs and skips oversized event lines of roughly 32 KiB for Codex or 1 MiB for Claude Code. For an in-place log rewrite, clear the cache before reopening.
 
-The local cache lives under `~/Library/Caches/io.github.token-usage-shitting-detector/v2`. Set `TUSD_CACHE` to override its directory. The cache contains offsets, timestamps, token counts, model names, numeric deduplication keys, quota readings and T3 attribution. Prompts and responses are never written to it. The app has no server, network requests, telemetry or login item. Treat exported usage histories as private.
+The local cache lives under `~/Library/Caches/io.github.token-usage-shitting-detector/v3`. Set `TUSD_CACHE` to override its directory. The cache contains offsets, timestamps, token counts, model names, numeric deduplication keys, quota readings and T3 attribution. Prompts and responses are never written to it. The app has no server, telemetry or login item. Only the optional Gemini quota command needs provider access. Treat exported usage histories as private.
 
 ## Development
 
 ```sh
 make test     # Python 3, temporary synthetic logs and a real file-change test
-make preview  # Render the screenshot using deterministic example data
+make preview  # Render screenshots using deterministic example data
 make clean    # Remove local build artifacts
 ```
 

@@ -1,8 +1,8 @@
 CC = xcrun clang
 FLAGS = -Os -fobjc-arc -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=12.0
-CORE = src/Usage.m src/Watch.m src/T3.m
+CORE = src/Providers.m src/Reset.m src/Usage.m src/Watch.m src/T3.m
 GUI = src/App.m src/Dashboard.m
-HEADERS = src/Dashboard.h src/Style.h src/Usage.h
+HEADERS = src/Providers.h src/Dashboard.h src/Style.h src/Usage.h
 APP = Token usage shitting detector.app
 APPDIR = $(HOME)/Applications
 BINDIR = $(HOME)/.local/bin
@@ -13,7 +13,7 @@ all: app build/tusd
 build:
 	mkdir -p build
 
-build/tusd: $(CORE) src/Usage.h src/CLI.m | build
+build/tusd: $(CORE) src/Usage.h src/Providers.h src/CLI.m | build
 	$(CC) $(FLAGS) -framework Foundation -framework CoreServices $(CORE) src/CLI.m -o $@
 
 build/Detector: $(CORE) $(GUI) $(HEADERS) | build
