@@ -1,0 +1,9 @@
+/build/
+.DS_Store
+*.csv
+*.jsonl
+*.bin
+*.sqlite*
+*.app
+.env*
+__pycache__/
