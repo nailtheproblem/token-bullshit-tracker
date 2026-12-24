@@ -205,8 +205,13 @@ static void closeBatch(Alignment *state, Hour *r, NSMutableData *steps) {
     }
     if (changed) {
         if (scheduled || e.percent < prev.percent) {
-            if (r->boundary)
+            if (r->boundary) {
+                // Only the first reading in this hour can confirm a deadline
+                // from a previous hour. Keep it when another reset arrives.
+                if (r->boundary < r->hour * 3600)
+                    r->deferredReset = r->boundary;
                 r->flags |= Conflict;
+            }
             r->boundary = scheduled ? prev.reset : e.ms / 1000;
             r->estimated = !scheduled;
             r->priorDeadline = prev.reset;

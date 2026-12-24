@@ -117,6 +117,47 @@ class DashboardTest(unittest.TestCase):
         self.key(b'?',b'T3 Code')
         self.quit()
 
+    def test_index_day_hour_navigation(self):
+        # 14:xx UTC falls at 23:xx KST. Only the last 15:xx bucket is on the next day.
+        self.append({'type':'turn_context', 'payload':{'model':'test-model'}},
+                    sample('12:10', 4, 100), sample('14:10', 5, 200), sample('15:10', 6, 300))
+        self.read_until(b'1/3', self.start('--tui'))
+        self.key(b'3', b'd Hourly')
+        self.key(b'j', b'> 2026-01-01')
+        raw = self.key(b'd', b'd Daily')
+        self.assertIn(b'2026-01-01 KST', raw)
+        self.assertIn(b'> 23:00', raw)
+        self.assertIn(b'21:00', raw)
+        self.assertNotIn(b'22:00', raw)
+        self.key(b'j', b'> 21:00')
+        self.key(b'l', b'2026-01-02 KST')
+        self.key(b'h', b'2026-01-01 KST')
+        self.key(b'd', b'> 2026-01-01')
+        self.key(b'gd', b'2026-01-02 KST')
+        self.resize(40, 10)
+        self.read_until(b'd Daily')
+        self.key(b'd', b'KST day')
+        self.quit()
+
+    def test_index_hour_selection_survives_refresh(self):
+        self.append({"type": "turn_context", "payload": {"model": "test-model"}},
+                    sample("01:01", 1, 100), sample("02:01", 2, 200))
+        self.read_until(b'1/2', self.start('--tui'))
+        self.key(b'3d', b'd Daily')
+        self.key(b'j', b'> 10:00')
+        self.append(sample("03:01", 3, 300))
+        self.key(b'r', b'> 10:00')
+        self.append(sample("16:01", 4, 400))
+        self.key(b'r', b'Sample 01/02 01:01')
+        self.resize(95, 20)
+        raw = self.read_until(b'd Daily')
+        self.assertIn(b'2026-01-01 KST', raw)
+        self.assertIn(b'> 10:00', raw)
+        self.key(b'g', b'2026-01-02 KST')
+        self.append(sample("17:01", 5, 500))
+        self.key(b'r', b'> 02:00')
+        self.quit()
+
     def test_reset_comparison_matches_window(self):
         # Two samples either side of 02:00 UTC. Both quota windows roll over.
         rows = [sample('01:59', 95, 100, reset=1767232800),

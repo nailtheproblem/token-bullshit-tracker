@@ -27,6 +27,8 @@ NSString *providerTitle(Provider source);
 @property TrendState *trend;
 @property ScoreHistory *scores;
 @property int scoreOffset;
+@property BOOL scoreHourly;
+@property Count scoreHour; // Selected UTC hour, or zero to follow the latest completed hour.
 @property NSPoint scorePointer;
 @property (copy) void (^selectScore)(int offset, NSString *model);
 @property NSData *data;

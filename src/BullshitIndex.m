@@ -2,21 +2,30 @@
 
 @implementation ScoreMatch
 @end
-@implementation ScoreDay
+@interface ScorePeriod ()
+@property NSRange targetRange, referenceRange;
 @end
-@implementation ScoreHistory
+@implementation ScorePeriod
 @end
 
 @interface ScoreRecord : NSObject
 @property NSData *data;
 @property NSUInteger index;
+@property BOOL interruptedByReset;
 @property (readonly) Hour row;
 @property NSString *model;
 @end
 @implementation ScoreRecord
 - (Hour)row {
-    return ((const Hour *)_data.bytes)[_index];
+    Hour row = ((const Hour *)_data.bytes)[_index];
+    if (_interruptedByReset)
+        row.flags |= Reset;
+    return row;
 }
+@end
+
+@interface ScoreHistory ()
+@property NSArray<ScoreRecord *> *records;
 @end
 
 static Count midnight(Count hour) {
@@ -43,11 +52,11 @@ NSString *scoreReason(ScoreStatus status) {
     return @[
         @"Measured", @"No aligned single-model hours", @"Limited reference history",
         @"Fewer than 3 matched hours", @"Less than 50% token coverage", @"Expected usage below 3 pp",
-        @"Incomplete source data"
+        @"Incomplete source data", @"Expected usage below 1 pp"
     ][status];
 }
 
-NSString *roundingStatus(ScoreDay *day) {
+NSString *roundingStatus(ScorePeriod *day) {
     if (!day || !isfinite(day.score))
         return @"";
     if (day.score == 0)
@@ -66,8 +75,9 @@ static NSUInteger closedLength(NSData *data, Count cutoff, Count *marker) {
     const Hour *rows = data.bytes;
     while (n && rows[n - 1].hour >= cutoff) {
         Hour r = rows[--n];
-        if (r.boundary && r.boundary < cutoff * 3600)
-            *marker = r.boundary;
+        Count at = r.deferredReset ?: r.boundary;
+        if (at && at < cutoff * 3600)
+            *marker = at;
     }
     return n * sizeof(Hour);
 }
@@ -150,7 +160,18 @@ static double expectation(ScorePool target, ScorePool ref) {
 
 // Keep account quota out of mixed-model hours. A model may only claim an
 // account observation when it owns all of that hour's token activity.
-static NSArray<ScoreRecord *> *recordsFor(Reports *reports, NSString *filter, Count now) {
+static NSArray<ScoreRecord *> *recordsFor(Reports *reports, NSString *filter, Count now,
+                                          NSData *markers) {
+    // A scheduled reset can first be observed in a later (even still open)
+    // hour, or under another model. Exclude the split hour from both pools
+    // and the exported evidence without changing the shared input rows.
+    const Boundary *points = markers.bytes;
+    NSMutableIndexSet *split = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < markers.length / sizeof(Boundary); i++) {
+        Count at = points[i].at;
+        if (at > 0 && at % 3600)
+            [split addIndex:at / 3600];
+    }
     NSMutableDictionary<NSNumber *, NSString *> *owners = [NSMutableDictionary dictionary];
     if (!filter.length) {
         for (NSString *name in reports) {
@@ -174,21 +195,26 @@ static NSArray<ScoreRecord *> *recordsFor(Reports *reports, NSString *filter, Co
         r.model = filter.length ? filter : (owners[@(h.hour)] ?: @"");
         r.data = data;
         r.index = i;
+        r.interruptedByReset = [split containsIndex:h.hour];
         [records addObject:r];
     }
     return records;
 }
 
-static ScoreDay *evaluate(NSArray<ScoreRecord *> *records, NSRange day, NSUInteger begin, Count now,
-                          BOOL failed) {
-    ScoreDay *d = [ScoreDay new];
-    d.start = midnight(records[day.location].row.hour);
-    d.partial = d.start + 24 > now / 3600;
-    d.active = (int)day.length;
+static ScorePeriod *evaluate(ScoreHistory *history, NSRange rows, NSRange reference, BOOL hourly) {
+    NSArray<ScoreRecord *> *records = history.records;
+    ScorePeriod *d = [ScorePeriod new];
+    Count hour = records[rows.location].row.hour;
+    Count start = midnight(hour);
+    d.start = hourly ? hour : start;
+    d.partial = !hourly && start + 24 > history.now / 3600;
+    d.targetRange = rows;
+    d.referenceRange = reference;
+    d.active = (int)rows.length;
     d.score = d.low = d.high = d.omitLow = d.omitHigh = d.noDips = d.noCache = NAN;
     NSMutableDictionary<NSString *, NSMutableArray<ScoreRecord *> *> *work =
         [NSMutableDictionary dictionary];
-    for (NSUInteger i = day.location; i < NSMaxRange(day); i++) {
+    for (NSUInteger i = rows.location; i < NSMaxRange(rows); i++) {
         ScoreRecord *r = records[i];
         d.raw += r.row.total;
         if (!eligible(r))
@@ -209,12 +235,12 @@ static ScoreDay *evaluate(NSArray<ScoreRecord *> *records, NSRange day, NSUInteg
         m.target = target;
         ScorePool byDay[ReferenceDays] = {0};
         NSMutableArray *peers = [NSMutableArray array];
-        for (NSUInteger i = begin; i < day.location; i++) {
+        for (NSUInteger i = reference.location; i < NSMaxRange(reference); i++) {
             ScoreRecord *r = records[i];
             if (![r.model isEqual:model] || !eligible(r) || !similar(target, r.row))
                 continue;
             [peers addObject:r];
-            int lag = (int)((d.start - midnight(r.row.hour)) / 24) - 1;
+            int lag = (int)((start - midnight(r.row.hour)) / 24) - 1;
             addHour(&byDay[lag], r.row, NO);
         }
         ScorePool ref = collect(peers, NO);
@@ -254,13 +280,14 @@ static ScoreDay *evaluate(NSArray<ScoreRecord *> *records, NSRange day, NSUInteg
     d.matches = matches;
     d.referenceDays = __builtin_popcount(used);
     d.coverage = d.raw ? 100. * d.tokens / d.raw : 0;
-    d.status = failed                                ? SourceFailure
-               : !matches.count                      ? MissingReadings
-               : !d.supportedModels                  ? ShortReference
-               : d.hours < MinimumTargetHours        ? FewHours
-               : d.coverage < MinimumCoverage        ? LowCoverage
-               : d.expected + 1e-9 < MinimumExposure ? LowExposure
-                                                     : ScoreReady;
+    double minimum = hourly ? MinimumHourlyExposure : MinimumExposure;
+    d.status = history.failed                            ? SourceFailure
+               : !matches.count                          ? MissingReadings
+               : !d.supportedModels                      ? ShortReference
+               : !hourly && d.hours < MinimumTargetHours ? FewHours
+               : d.coverage < MinimumCoverage            ? LowCoverage
+               : d.expected + 1e-9 < minimum             ? (hourly ? LowHourlyExposure : LowExposure)
+                                                         : ScoreReady;
     if (d.status == ScoreReady) {
         d.score = excessShare(d.actual, d.expected);
         d.low = excessShare(actualLow, expectedHigh);
@@ -278,6 +305,33 @@ static ScoreDay *evaluate(NSArray<ScoreRecord *> *records, NSRange day, NSUInteg
     return d;
 }
 
+@implementation ScoreHistory {
+    NSUInteger _cachedDay;
+    NSArray<ScorePeriod *> *_hours;
+}
+- (NSArray<ScorePeriod *> *)hoursForDay:(NSUInteger)index {
+    if (index >= _days.count)
+        return @[];
+    if (_hours && index == _cachedDay)
+        return _hours;
+    ScorePeriod *day = _days[index];
+    NSRange rows = day.targetRange;
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:rows.length];
+    for (NSUInteger i = NSMaxRange(rows); i > rows.location; i--) {
+        // The target is just this hour. The peer window still ends at KST
+        // midnight, so other hours of the same day can never change its score.
+        @autoreleasepool {
+            ScorePeriod *hour = evaluate(self, NSMakeRange(i - 1, 1), day.referenceRange, YES);
+            hour.resets = !!(day.resetMask & (1u << (hour.start - day.start)));
+            [result addObject:hour];
+        }
+    }
+    _cachedDay = index;
+    _hours = [result copy];
+    return _hours;
+}
+@end
+
 ScoreHistory *scoreHistory(Reports *reports, Provider provider, BOOL five, NSString *model, Count now,
                            BOOL failed) {
     ScoreHistory *history = [ScoreHistory new];
@@ -286,9 +340,10 @@ ScoreHistory *scoreHistory(Reports *reports, Provider provider, BOOL five, NSStr
     history.model = model ?: @"";
     history.now = now;
     history.failed = failed;
-    NSArray<ScoreRecord *> *records = recordsFor(reports, model, now);
-    history.inputs = reports;
     NSData *markers = boundaries(reports[@""]);
+    NSArray<ScoreRecord *> *records = recordsFor(reports, model, now, markers);
+    history.inputs = reports;
+    history.records = records;
     const Boundary *points = markers.bytes;
     NSUInteger next = 0, count = markers.length / sizeof(Boundary);
     NSMutableArray *result = [NSMutableArray array];
@@ -300,10 +355,14 @@ ScoreHistory *scoreHistory(Reports *reports, Provider provider, BOOL five, NSStr
             NSUInteger first = i;
             while (i < records.count && records[i].row.hour < start + 24)
                 i++;
-            ScoreDay *d = evaluate(records, NSMakeRange(first, i - first), begin, now, failed);
+            ScorePeriod *d = evaluate(history, NSMakeRange(first, i - first),
+                                      NSMakeRange(begin, first - begin), NO);
             while (next < count && points[next].at / 3600 < start + 24) {
-                if (points[next].at / 3600 >= start && points[next].at < now / 3600 * 3600)
+                Count hour = points[next].at / 3600;
+                if (hour >= start && hour < now / 3600) {
                     d.resets++;
+                    d.resetMask |= 1u << (hour - start);
+                }
                 next++;
             }
             [result addObject:d];
@@ -316,17 +375,17 @@ ScoreHistory *scoreHistory(Reports *reports, Provider provider, BOOL five, NSStr
 static NSString *scoreValue(double d) {
     return isfinite(d) ? [NSString stringWithFormat:@"%.10f", d] : @"";
 }
-NSString *scoreCSV(ScoreHistory *history, BOOL evidence) {
+NSString *scoreCSV(ScoreHistory *history, ScoreExport format) {
     NSString *provider = providerName(history.provider), *window = history.five ? @"5h" : @"weekly";
     NSString *prefix =
         [NSString stringWithFormat:@"%@,%@,%@,%lld,%d", csvQuoted(provider), window,
                                    csvQuoted(history.model), history.now / 3600, history.failed];
     NSMutableString *s = [@"provider,window,model_filter,closed_before_hour_utc,source_error," mutableCopy];
-    if (evidence) {
+    if (format == HourlyEvidence) {
         [s appendString:
                 @"day_kst,hour_utc,model,raw_tokens,unpaired,matched_tokens,matched_cached,matched_output,"
                  "first_pp,last_pp,start_ms,end_ms,flags_mask\n"];
-        for (ScoreRecord *r in recordsFor(history.inputs, history.model, history.now)) {
+        for (ScoreRecord *r in history.records) {
             @autoreleasepool {
                 Hour h = r.row;
                 Count tokens = matched(h);
@@ -339,21 +398,32 @@ NSString *scoreCSV(ScoreHistory *history, BOOL evidence) {
         }
         return s;
     }
-    [s appendString:@"day_kst,to_date,score,level,status,raw_tokens,scored_tokens,coverage_percent,"
+    BOOL hourly = format == HourlyScores;
+    [s appendString:hourly ? @"day_kst,hour_kst,hour_utc," : @"day_kst,"];
+    [s appendString:@"to_date,score,level,status,raw_tokens,scored_tokens,coverage_percent,"
                      "active_hours,scored_hours,dip_hours,models,reference_hours,reference_days,"
                      "observed_pp,expected_pp,relative_drain_percent,rounding_low,rounding_high,"
                      "omit_day_low,omit_day_high,no_dips_score,no_cache_score,resets,rounding_status\n"];
-    for (ScoreDay *d in history.days) {
-        [s appendFormat:
-                @"%@,%@,%d,%@,%@,%@,%lld,%lld,%@,%d,%d,%d,%d,%d,%d,%@,%@,%@,%@,%@,%@,%@,%@,%@,%d,%@\n",
-                prefix, stamp(d.start * 3600, @"yyyy-MM-dd"), d.partial, scoreValue(d.score),
-                isfinite(d.score) ? @(severity(d.score) + 1) : @"", scoreReason(d.status), d.raw, d.tokens,
-                scoreValue(d.coverage), d.active, d.hours, d.dips, d.supportedModels, d.referenceHours,
-                d.referenceDays, d.tokens ? scoreValue(d.actual) : @"",
-                d.tokens ? scoreValue(d.expected) : @"",
-                d.status == ScoreReady ? scoreValue(100 * (d.actual / d.expected - 1)) : @"",
-                scoreValue(d.low), scoreValue(d.high), scoreValue(d.omitLow), scoreValue(d.omitHigh),
-                scoreValue(d.noDips), scoreValue(d.noCache), d.resets, roundingStatus(d)];
+    for (NSUInteger i = 0; i < history.days.count; i++) {
+        @autoreleasepool {
+            NSArray *periods = hourly ? [history hoursForDay:i] : @[ history.days[i] ];
+            for (ScorePeriod *d in periods) {
+                NSString *period = stamp(d.start * 3600, @"yyyy-MM-dd");
+                if (hourly)
+                    period = [NSString stringWithFormat:@"%@,%02lld:00,%lld", period,
+                                                        (d.start + 9) % 24, d.start];
+                [s appendFormat:
+                        @"%@,%@,%d,%@,%@,%@,%lld,%lld,%@,%d,%d,%d,%d,%d,%d,%@,%@,%@,%@,%@,%@,%@,%@,%@,%d,%@\n",
+                        prefix, period, d.partial, scoreValue(d.score),
+                        isfinite(d.score) ? @(severity(d.score) + 1) : @"", scoreReason(d.status), d.raw, d.tokens,
+                        scoreValue(d.coverage), d.active, d.hours, d.dips, d.supportedModels, d.referenceHours,
+                        d.referenceDays, d.tokens ? scoreValue(d.actual) : @"",
+                        d.tokens ? scoreValue(d.expected) : @"",
+                        d.status == ScoreReady ? scoreValue(100 * (d.actual / d.expected - 1)) : @"",
+                        scoreValue(d.low), scoreValue(d.high), scoreValue(d.omitLow), scoreValue(d.omitHigh),
+                        scoreValue(d.noDips), scoreValue(d.noCache), d.resets, roundingStatus(d)];
+            }
+        }
     }
     return s;
 }

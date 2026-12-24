@@ -24,7 +24,7 @@ static NSMutableData *fixture(double cost) {
     }
     return data;
 }
-static ScoreDay *score(NSData *data) {
+static ScorePeriod *score(NSData *data) {
     return scoreHistory(@{@"" : data, @"A" : data}, Codex, NO, @"", (today + 24) * 3600, NO).days[0];
 }
 static void bands(void) {
@@ -44,7 +44,7 @@ static void bands(void) {
     }
 }
 static void pooling(void) {
-    ScoreDay *d = score(fixture(2));
+    ScorePeriod *d = score(fixture(2));
     assert((today + 9) % 24 == 0 && d.start == today);
     assert(d.status == ScoreReady && !d.partial && d.score == 50 && d.actual == 8 && d.expected == 4);
     assert(d.hours == 4 && d.coverage == 100 && d.referenceDays == 3 && d.referenceHours == 12);
@@ -82,6 +82,9 @@ static void liveUpdates(void) {
     assert(!sameClosedReports(prior, latest, cutoff));
     rows[15].boundary = cutoff + 1;
     assert(sameClosedReports(prior, latest, cutoff));
+    rows[15].deferredReset = cutoff - 1;
+    assert(!sameClosedReports(prior, latest, cutoff));
+    rows[15].deferredReset = 0;
     rows[14].flags |= Gap;
     assert(!sameClosedReports(prior, latest, cutoff));
     assert(!sameClosedReports(prior, @{}, cutoff));
@@ -121,7 +124,7 @@ static void safeguards(void) {
     assert(
         scoreHistory(@{@"" : data, @"A" : data}, Codex, NO, @"", (today + 24) * 3600, YES).days[0].status ==
         SourceFailure);
-    ScoreDay *partial =
+    ScorePeriod *partial =
         scoreHistory(@{@"" : data, @"A" : data}, Codex, NO, @"", (today + 3) * 3600 + 20, NO).days[0];
     assert(partial.partial && partial.hours == 3 && partial.status == LowExposure);
 }
@@ -136,10 +139,89 @@ static void standardize(void) {
         [all appendBytes:rows + 4 * i length:4 * sizeof(Hour)];
     }
     Reports *reports = @{@"" : all, @"A" : a, @"B" : b};
-    ScoreDay *d = scoreHistory(reports, Codex, NO, @"", (today + 24) * 3600, NO).days[0];
+    ScorePeriod *d = scoreHistory(reports, Codex, NO, @"", (today + 24) * 3600, NO).days[0];
     assert(d.supportedModels == 2 && d.referenceHours == 24 && d.referenceDays == 3);
     assert(d.expected == 28 && d.actual == 32 && d.score == 12.5);
     assert(scoreHistory(reports, Codex, NO, @"B", (today + 24) * 3600, NO).days[0].score == 0);
+}
+static ScoreHistory *hourlyReport(NSData *data, Count cutoff, BOOL failed) {
+    return scoreHistory(@{@"" : data, @"A" : data}, Codex, YES, @"", cutoff * 3600 + 30, failed);
+}
+static void lateResets(void) {
+    NSMutableData *data = fixture(2);
+    NSData *model = data.copy; // Only the account sees the boundary.
+    Hour *h = data.mutableBytes;
+    h[13].boundary = today * 3600 + 1800;
+    ScoreHistory *history = hourlyReport(data, today + 1, NO);
+    ScorePeriod *first = [history hoursForDay:0][0];
+    assert(first.status == MissingReadings && first.resets == 1 && isnan(first.score));
+    assert(!h[12].flags);
+    Reports *reports = @{@"" : data, @"A" : model};
+    history = scoreHistory(reports, Codex, YES, @"A", (today + 24) * 3600, NO);
+    assert([history hoursForDay:0][3].status == MissingReadings);
+    assert([history hoursForDay:0][2].status == ScoreReady);
+    assert(history.days[0].hours == 3 && history.days[0].score == 50);
+
+    h[13].boundary = today * 3600;
+    first = [hourlyReport(data, today + 1, NO) hoursForDay:0][0];
+    assert(first.status == ScoreReady && first.score == 50 && first.resets == 1);
+    h[1].boundary = h[0].hour * 3600 + 1800;
+    history = hourlyReport(data, today + 24, NO);
+    assert(history.days[0].status == ShortReference);
+    assert([history hoursForDay:0][0].status == ShortReference);
+
+    // A second reset in a later observation hour must not reinstate the first
+    // as the twelfth peer. The model-only data carries neither marker.
+    h[1].deferredReset = h[1].boundary;
+    h[1].boundary = h[1].hour * 3600;
+    history = scoreHistory(reports, Codex, YES, @"A", (today + 24) * 3600, NO);
+    assert(history.days[3].resetMask == 3 && history.days[3].resets == 2);
+    assert(history.days[0].status == ShortReference);
+    assert([history hoursForDay:0][0].status == ShortReference);
+}
+static void hourlyScoring(void) {
+    NSMutableData *data = fixture(2);
+    Hour *h = data.mutableBytes;
+    h[12].last = 1; // Valid flat reading.
+    h[13].last = 5; // Observed 4 pp vs. expected 1 pp.
+    h[14].boundary = (today + 2) * 3600 + 30;
+    h[14].flags = Reset;
+    h[15] = row(today + 23, 1, 500);
+    ScoreHistory *history = hourlyReport(data, today + 24, NO);
+    NSArray<ScorePeriod *> *hours = [history hoursForDay:0];
+    assert(hours.count == 4 && [history hoursForDay:0] == hours && ![history hoursForDay:4].count);
+    assert(hours[0].start == today + 23 && hours[0].status == LowHourlyExposure && isnan(hours[0].score));
+    assert(hours[1].status == MissingReadings && hours[1].resets == 1 && hours[0].resets == 0);
+    assert(history.days[0].resetMask == (1u << 2));
+    assert(hours[2].status == ScoreReady && hours[2].score == 75 && hours[2].hours == 1);
+    assert(hours[2].actual == 4 && hours[2].expected == 1 && hours[2].referenceHours == 12);
+    assert(hours[3].status == ScoreReady && hours[3].score == 0 && !hours[3].partial);
+    assert(hours[3].start == today && hours[3].referenceDays == 3 && hours[3].coverage == 100);
+    assert(history.days[0].status == LowExposure);
+    assert([history hoursForDay:1][0].status == ShortReference);
+    assert([history hoursForDay:0][2].score == hours[2].score);
+    assert([hourlyReport(data, today + 24, YES) hoursForDay:0][2].status == SourceFailure);
+    ScoreHistory *open = hourlyReport(data, today + 1, NO);
+    assert(open.days[0].partial && [open hoursForDay:0].count == 1);
+    assert(![open hoursForDay:0][0].partial && [open hoursForDay:0][0].start == today);
+    assert([hourlyReport(data, today, NO) hoursForDay:0][0].start < today);
+    assert(![hourlyReport(NSData.data, today, NO) hoursForDay:0].count);
+    // The last reference hour must not be replaced by an earlier hour today.
+    h[0] = row(today - 28 * 24, 1, 1000);
+    assert([hourlyReport(data, today + 2, NO) hoursForDay:0][0].referenceHours == 12);
+    h[0].hour--;
+    assert([hourlyReport(data, today + 2, NO) hoursForDay:0][0].status == ShortReference);
+    h[0] = row(today - 3 * 24, 1, 1000);
+    // Coverage is computed on this single hour. Use a token mix that stays comparable.
+    h[13].total = 2001;
+    h[13].unpaired = 1001;
+    assert([hourlyReport(data, today + 2, NO) hoursForDay:0][0].status == LowCoverage);
+    h[13].total = 1998;
+    h[13].unpaired = 999;
+    assert([hourlyReport(data, today + 2, NO) hoursForDay:0][0].status == LowHourlyExposure);
+    h[13].total = 2000;
+    h[13].unpaired = 1000;
+    assert([hourlyReport(data, today + 2, NO) hoursForDay:0][0].status == ScoreReady);
 }
 int main(void) {
     @autoreleasepool {
@@ -148,6 +230,8 @@ int main(void) {
         safeguards();
         liveUpdates();
         standardize();
+        hourlyScoring();
+        lateResets();
         puts("Five levels, model matching, coverage and stress checks verified");
     }
 }

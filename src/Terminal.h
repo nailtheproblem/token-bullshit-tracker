@@ -15,7 +15,7 @@ typedef NS_ENUM(int, LineTone) { Plain, Title, Header, Selected, Hint, Warning }
 @property (nonatomic) TerminalPage page;
 @property (nonatomic) Provider provider;
 @property (nonatomic) NSString *model;
-@property (nonatomic) BOOL five, monthly, help, loading;
+@property (nonatomic) BOOL five, monthly, hourlyIndex, help, loading;
 @property (nonatomic) int offset, selected, pageSize, count;
 @property (nonatomic) TrendMetric metric;
 @property (nonatomic) Reports *reports;

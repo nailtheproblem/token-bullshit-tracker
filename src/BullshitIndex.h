@@ -8,6 +8,7 @@ enum {
     MinimumPeerPoints = 5,
     MinimumTargetHours = 3,
     MinimumExposure = 3,
+    MinimumHourlyExposure = 1,
     MinimumCoverage = 50
 };
 typedef NS_ENUM(int, ScoreStatus) {
@@ -17,7 +18,8 @@ typedef NS_ENUM(int, ScoreStatus) {
     FewHours,
     LowCoverage,
     LowExposure,
-    SourceFailure
+    SourceFailure,
+    LowHourlyExposure
 };
 
 typedef struct {
@@ -26,7 +28,7 @@ typedef struct {
     int hours, runs, dips, days;
 } ScorePool;
 
-// Each reference is estimated independently for a particular target day and model.
+// Each reference is estimated independently for a particular target period and model.
 @interface ScoreMatch : NSObject
 @property NSString *model;
 @property ScorePool target, reference;
@@ -34,8 +36,9 @@ typedef struct {
 @property double expected;
 @end
 
-@interface ScoreDay : NSObject
-@property Count start, raw;
+@interface ScorePeriod : NSObject
+@property Count start, raw; // UTC hour at the start of this KST day or clock hour, and raw tokens.
+@property uint32_t resetMask; // Bits 0...23 mark closed reset hours in the KST day.
 @property BOOL partial;
 @property ScoreStatus status;
 @property int active, hours, referenceHours, referenceDays, supportedModels, dips, resets;
@@ -46,20 +49,23 @@ typedef struct {
 @end
 
 @interface ScoreHistory : NSObject
-@property NSArray<ScoreDay *> *days; // Most recent first, including days with no score.
+@property NSArray<ScorePeriod *> *days; // Most recent first, including days with no score.
 @property Provider provider;
 @property BOOL five, failed;
 @property NSString *model;
 @property Count now;
 @property Reports *inputs; // Shared immutable scan results, never a second copy of each hour.
+// Compute only the selected day, newest completed active hour first.
+- (NSArray<ScorePeriod *> *)hoursForDay:(NSUInteger)index;
 @end
 
 double excessShare(double actual, double expected);
 int severity(double score);
 NSString *scoreBand(double score);
 NSString *scoreReason(ScoreStatus status);
-NSString *roundingStatus(ScoreDay *day);
+NSString *roundingStatus(ScorePeriod *day);
 BOOL sameClosedReports(Reports *old, Reports *current, Count now);
 ScoreHistory *scoreHistory(Reports *reports, Provider provider, BOOL five, NSString *model, Count now,
                            BOOL failed);
-NSString *scoreCSV(ScoreHistory *history, BOOL evidence);
+typedef NS_ENUM(int, ScoreExport) { DailyScores, HourlyScores, HourlyEvidence };
+NSString *scoreCSV(ScoreHistory *history, ScoreExport format);

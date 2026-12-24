@@ -85,8 +85,11 @@ static NSString *sample(Hour r) {
     _models = nil;
     _totals = nil;
     _resets = nil;
-    if (_scores && (!reports || _scores.provider != _provider || _scores.five != _five ||
-                    !sameClosedReports(_scores.inputs, reports, time(NULL))))
+    if (!reports || _scores.provider != _provider || _scores.five != _five)
+        _scores = nil;
+    else if (_scores && sameClosedReports(_scores.inputs, reports, time(NULL)))
+        _scores.inputs = reports;
+    else if (_page != IndexPage)
         _scores = nil;
 }
 - (NSArray<NSString *> *)models {
@@ -215,21 +218,52 @@ static NSString *sample(Hour r) {
              text:fmt(@"%lld tokens  |  %@  |  Enter to apply", _totals[items[_selected]].longLongValue,
                       _selected ? label(items[_selected]) : @"All models")];
 }
-- (void)index {
-    if (!_scores || _scores.failed != (_stats.errors > 0) || ![_model isEqual:_scores.model] ||
-        _scores.now / 3600 != _now / 3600)
+- (void)prepareScores {
+    if (!_scores || _scores.inputs != _reports || _scores.failed != (_stats.errors > 0) ||
+        ![_model isEqual:_scores.model] || _scores.now / 3600 != _now / 3600) {
+        // Follow the newest row by default. Otherwise a refresh must not
+        // change which observation the user is reading.
+        ScorePeriod *anchor = nil;
+        if ((_offset || _selected) && [_model isEqual:_scores.model]) {
+            NSArray *items = _hourlyIndex ? [_scores hoursForDay:_offset] : _scores.days;
+            if (_selected < (int)items.count)
+                anchor = items[_selected];
+        }
         _scores = scoreHistory(_reports, _provider, _five, _model, _now, _stats.errors > 0);
+        if (anchor) {
+            for (NSUInteger i = 0; i < _scores.days.count; i++) {
+                Count start = _scores.days[i].start;
+                if (anchor.start < start || anchor.start >= start + 24)
+                    continue;
+                if (_hourlyIndex) {
+                    _offset = (int)i;
+                    NSArray<ScorePeriod *> *hours = [_scores hoursForDay:i];
+                    for (NSUInteger j = 0; j < hours.count; j++)
+                        if (hours[j].start == anchor.start)
+                            _selected = (int)j;
+                } else
+                    _selected = (int)i;
+                break;
+            }
+        }
+    }
+    _offset = MIN(_offset, MAX(0, (int)_scores.days.count - 1));
+}
+- (void)index {
+    NSArray<ScorePeriod *> *items = _hourlyIndex ? [_scores hoursForDay:_offset] : _scores.days;
+    NSString *unit = _hourlyIndex ? @"KST hour" : @"KST day";
     [self add:Header
-         text:_width < 74 ? @"  KST day      Index Level"
-                          : @"  KST day      Index             Level         Used pp    Expected   Cover"];
-    NSRange range = [self window:(int)_scores.days.count];
+         text:_width < 74 ? fmt(@"  %-10s  Index Level", unit.UTF8String)
+                          : fmt(@"  %-10s  %5s %10s  %-10s %8s  %10s %7s", unit.UTF8String, "Index", "",
+                                "Level", "Used pp", "Expected", "Cover")];
+    NSRange range = [self window:(int)items.count];
     if (!_count) {
         [self add:Hint text:@"No completed active hours yet."];
         return;
     }
     for (int i = (int)range.location; i < (int)NSMaxRange(range); i++) {
-        ScoreDay *d = _scores.days[i];
-        NSString *day = when(d.start * 3600, "%Y-%m-%d");
+        ScorePeriod *d = items[i];
+        NSString *day = when(d.start * 3600, _hourlyIndex ? "%H:00     " : "%Y-%m-%d");
         if (d.status != ScoreReady) {
             [self row:i
                  text:_width < 60 ? fmt(@"%@  Unrated", day)
@@ -244,19 +278,22 @@ static NSString *sample(Hour r) {
              text:fmt(@"%@  %5.1f %@  %-10s %8.2f  %10.2f %6.1f%%", day, d.score, bar(d.score, 100, 10),
                       scoreBand(d.score).UTF8String, d.actual, d.expected, d.coverage)];
     }
-    ScoreDay *d = _scores.days[_selected];
+    ScorePeriod *d = items[_selected];
+    NSString *sampleSize = _hourlyIndex ? fmt(@"%d prior hours", d.referenceHours)
+                                        : fmt(@"%d matched hour%s", d.hours, d.hours == 1 ? "" : "s");
     if (_width < 60) {
         [self add:Hint
              text:d.status == ScoreReady ? fmt(@"%.2f pp used  |  %.2f pp expected", d.actual, d.expected)
                                          : scoreReason(d.status)];
-        [self add:Hint text:fmt(@"%d matched hours  |  %.1f%% coverage", d.hours, d.coverage)];
+        [self add:Hint text:fmt(@"%@  |  %.1f%% coverage", sampleSize, d.coverage)];
         return;
     }
     [self add:Hint
-         text:fmt(@"%d matched hours  |  %d reference days  |  %.1f%% coverage", d.hours, d.referenceDays,
-                  d.coverage)];
+         text:fmt(@"%@  |  %d reference days  |  %.1f%% coverage", sampleSize, d.referenceDays, d.coverage)];
     if (d.status == ScoreReady)
         [self add:Hint text:fmt(@"Rounding range %.1f-%.1f  |  %@", d.low, d.high, roundingStatus(d))];
+    else if (d.tokens)
+        [self add:Hint text:fmt(@"%.2f pp used  |  %.2f pp expected", d.actual, d.expected)];
 }
 - (void)resets {
     if (!_resets)
@@ -310,11 +347,11 @@ static NSString *sample(Hour r) {
     [self add:Hint text:@"Closed hours only. - means no data."];
 }
 - (void)instructions {
-    if (_height < 14) {
+    if (_height < 15) {
         for (NSString *line in @[
                  @"1-6 views    Tab / Shift-Tab provider", @"j/k row      h/l page or period",
                  @"g latest     G last row", @"m/M model    Enter apply model",
-                 @"w quota      d week/month   t metric", @"r refresh    q quit"
+                 @"w quota      d index/trend period", @"t metric     r refresh    q quit"
              ])
             [self add:Plain text:line];
         return;
@@ -324,7 +361,8 @@ static NSString *sample(Hour r) {
              @"Tab / Shift-Tab   Change provider", @"Up / Down         Select row   (k / j)",
              @"Left / Right      Older / newer (h / l)", @"g / Home          Latest",
              @"m / M             Next / previous model", @"Enter             Apply selected model",
-             @"w                 Weekly / five hours", @"d / t             Trend period / metric",
+             @"w                 Weekly / five hours", @"d                 Index day/hour",
+             @"d / t             Trend period / metric",
              @"r                 Refresh local records", @"? / q             Close help / quit"
          ])
         [self add:Plain text:s];
@@ -338,6 +376,9 @@ static NSString *sample(Hour r) {
     BOOL trends = _page == TrendsPage;
     NSString *title =
         @[ @"Hours", @"Models", @"Bullshit Index", @"Reset history", @"Usage trends", @"Models" ][_page];
+    BOOL index = _page == IndexPage && _provider != GeminiCLI;
+    if (index && _hourlyIndex && !_help)
+        title = @"Hourly index";
     [self add:Title
          text:_width < 50 ? fmt(@"TBT  /  %@  /  %@", t3 ? @"T3 Code" : providerName(_provider),
                                 _help ? @"Help" : title)
@@ -364,6 +405,11 @@ static NSString *sample(Hour r) {
                                   : fmt(@"%@  |  %@%@  |  KST", filter,
                                         trends ? @"Closed hours" : fmt(@"%d files", _stats.files),
                                         _loading ? @"  Updating" : @"");
+            if (index) {
+                [self prepareScores];
+                if (_hourlyIndex && _scores.days.count)
+                    status = fmt(@"%@ KST  |  %@", when(_scores.days[_offset].start * 3600, "%Y-%m-%d"), filter);
+            }
             if (t3 && !_summary.count)
                 status = @"Local snapshot unavailable";
             [self add:errors ? Warning : Plain
@@ -410,6 +456,12 @@ static NSString *sample(Hour r) {
         [self add:Plain text:@""];
     [self add:Hint
          text:_help ? @"? back    q quit"
+              : index && _hourlyIndex ? (_width >= 72
+                      ? @"d Daily    h/l day    Up/Down hour    g latest    ? help    q quit"
+                      : @"d Daily  h/l day  j/k hour  ? help  q")
+              : index ? (_width >= 72
+                      ? @"d Hourly    Up/Down day    m model    w window    ? help    q quit"
+                      : @"d Hourly  j/k day  m model  ? help  q")
               : _width >= 78
                   ? @"Tab provider   m model   w window   Arrows browse   r refresh   ? help   q quit"
                   : @"Tab source  m model  w 5h  ? help  q"];

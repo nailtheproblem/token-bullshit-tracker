@@ -7,6 +7,7 @@
 
 @interface Controller : NSObject <NSApplicationDelegate>
 @property NSWindow *window;
+@property Control *indexDaily, *indexHourly;
 @property Control *trendWeek, *trendMonth, *trendMetric, *trendSource, *trendModel;
 @property NSArray<Control *> *trendControls;
 @property NSOperationQueue *historyQueue;
@@ -177,14 +178,19 @@
     _view.now = time(NULL);
 #endif
     BOOL trends = _view.mode == TrendsMode, scoring = _view.mode == IndexMode;
+    _indexDaily.hidden = _indexHourly.hidden = !scoring;
     if (scoring) {
+        _indexDaily.primary = _indexDaily.state = !_view.scoreHourly;
+        _indexHourly.primary = _indexHourly.state = _view.scoreHourly;
+        _indexDaily.needsDisplay = _indexHourly.needsDisplay = YES;
         ScoreHistory *old = _view.scores;
         if (!old || old.five != _view.five || old.provider != _view.source || old.failed != _view.failed ||
             ![old.model isEqual:_model] || old.now / 3600 != _view.now / 3600 ||
             !sameClosedReports(old.inputs, _reports, _view.now)) {
             BOOL sameSource = old && _view.source == old.provider && _view.five == old.five;
             Count anchor = _anchorDay;
-            if (!anchor && sameSource && _view.scoreOffset > 0 && _view.scoreOffset < (int)old.days.count)
+            BOOL pinned = _view.scoreOffset > 0 || (_view.scoreHourly && _view.scoreHour);
+            if (!anchor && sameSource && pinned && _view.scoreOffset < (int)old.days.count)
                 anchor = old.days[_view.scoreOffset].start;
             _anchorDay = 0;
             _view.scores =
@@ -199,6 +205,14 @@
             _view.scoreOffset = MIN(_view.scoreOffset, MAX(0, (int)_view.scores.days.count - 1));
         } else
             old.inputs = _reports;
+        if (_view.scoreHourly && _view.scoreHour) {
+            BOOL found = NO;
+            for (ScorePeriod *hour in [_view.scores hoursForDay:_view.scoreOffset])
+                if (hour.start == _view.scoreHour)
+                    found = YES;
+            if (!found)
+                _view.scoreHour = 0;
+        }
     } else
         _view.scores = nil;
     for (Control *b in _trendControls)
@@ -285,13 +299,14 @@
         _latest.toolTip = @"Latest quota cycle";
     }
     if (scoring) {
-        _next.enabled = _latest.enabled = _view.scoreOffset > 0;
+        _next.enabled = _view.scoreOffset > 0;
+        _latest.enabled = _view.scoreOffset > 0 || (_view.scoreHourly && _view.scoreHour);
         _back.enabled = _view.scoreOffset + 1 < (int)_view.scores.days.count;
         _back.toolTip = @"Previous active day";
         _next.toolTip = @"Next active day";
-        _latest.toolTip = @"Latest active day";
+        _latest.toolTip = _view.scoreHourly ? @"Latest completed active hour" : @"Latest active day";
         _exportButton.enabled = _view.scores.days.count > 0;
-        _exportButton.toolTip = @"Export daily scores or their hourly evidence";
+        _exportButton.toolTip = @"Export daily scores, hourly scores or hourly evidence";
         _header.needsDisplay = _sidebar.needsDisplay = YES;
         return;
     }
@@ -320,8 +335,10 @@
     [_view scrollPoint:NSZeroPoint];
 }
 - (void)selectSource:(Provider)source model:(NSString *)model {
-    if (![_model isEqual:model] || _view.source != source)
+    if (![_model isEqual:model] || _view.source != source) {
         _view.scoreOffset = _view.activeOffset = 0;
+        _view.scoreHour = 0;
+    }
     _model = model;
     if (_view.source != source) {
         _view.source = source;
@@ -354,7 +371,14 @@
     [self layout];
     [_view scrollPoint:NSZeroPoint];
 }
+- (void)changeIndexPeriod:(NSButton *)button {
+    _view.scoreHourly = button == _indexHourly;
+    _view.scorePointer = NSZeroPoint;
+    [self layout];
+    [_view scrollPoint:NSZeroPoint];
+}
 - (void)toggleWindow:(id)sender {
+    _view.scoreHour = 0;
     _view.five = !_view.five;
     _view.scoreOffset = 0;
     _view.resetIndex = 0;
@@ -497,9 +521,11 @@
         [_view.trend selectOffset:b.tag ? MAX(0, _view.trend.offset + (int)b.tag) : 0];
         return;
     }
-    if (_view.mode == IndexMode)
+    if (_view.mode == IndexMode) {
+        _view.scoreHour = 0;
+        _view.scorePointer = NSZeroPoint;
         _view.scoreOffset = b.tag ? MAX(0, _view.scoreOffset + (int)b.tag) : 0;
-    else if (_view.mode == CurveMode)
+    } else if (_view.mode == CurveMode)
         _view.cycleIndex = b.tag ? MAX(0, _view.cycleIndex + (int)b.tag) : 0;
     else if (_view.mode == ResetMode)
         _view.resetIndex = b.tag ? MAX(0, _view.resetIndex + (int)b.tag) : 0;
@@ -510,37 +536,49 @@
     [self layout];
     [_view scrollPoint:NSZeroPoint];
 }
+- (void)showExportMenu:(NSMenu *)menu {
+    [menu popUpMenuPositioningItem:nil
+                        atLocation:NSMakePoint(0, NSHeight(_exportButton.bounds) + 3)
+                            inView:_exportButton];
+}
 - (void)save:(id)sender {
     if (!_exportButton.enabled)
         return;
-    NSSavePanel *p = [NSSavePanel savePanel];
-    BOOL models = _view.mode == ModelsMode, resets = _view.mode == ResetMode,
-         curve = _view.mode == CurveMode;
-    BOOL trends = _view.mode == TrendsMode;
+    BOOL curve = _view.mode == CurveMode, trends = _view.mode == TrendsMode;
     BOOL scoring = _view.mode == IndexMode;
-    if ((curve || trends || scoring) && ![sender isKindOfClass:NSMenuItem.class]) {
+    // The toolbar button and the main menu command (Cmd-S) both start here.
+    if (curve || trends || scoring) {
         NSMenu *menu = [NSMenu new];
         NSArray *options =
-            scoring  ? @[ @"Daily index", @"Hourly evidence" ]
+            scoring  ? @[ @"Daily index", @"Hourly index", @"Hourly evidence" ]
             : trends ? @[ @"Provider and model totals", @"Daily comparison", @"Hourly comparison" ]
                      : @[ @"Usage bands", @"Observed 1 pp intervals", @"Hourly evidence" ];
         for (NSString *name in options) {
-            NSMenuItem *item = [menu addItemWithTitle:name action:@selector(save:) keyEquivalent:@""];
+            NSMenuItem *item =
+                [menu addItemWithTitle:name action:@selector(saveChoice:) keyEquivalent:@""];
             item.target = self;
             item.tag = menu.numberOfItems;
             if (curve && item.tag == 2 && !_view.steps.length)
                 item.action = NULL;
         }
-        [menu popUpMenuPositioningItem:nil
-                            atLocation:NSMakePoint(0, NSHeight(_exportButton.bounds) + 3)
-                                inView:_exportButton];
+        [self showExportMenu:menu];
         return;
     }
-    BOOL steps = curve && [sender isKindOfClass:NSMenuItem.class] && [sender tag] == 2;
-    BOOL evidence = curve && [sender isKindOfClass:NSMenuItem.class] && [sender tag] == 3;
-    TrendDetail detail = trends ? (TrendDetail)([sender tag] - 1) : PeriodDetail;
-    BOOL scoreEvidence = scoring && [sender tag] == 2;
-    NSString *contents = scoring    ? scoreCSV(_view.scores, scoreEvidence)
+    [self writeExport:1];
+}
+- (void)saveChoice:(NSMenuItem *)item {
+    if (_exportButton.enabled && item.tag >= 1 && item.tag <= 3)
+        [self writeExport:item.tag];
+}
+- (void)writeExport:(NSInteger)choice {
+    NSSavePanel *p = [NSSavePanel savePanel];
+    BOOL models = _view.mode == ModelsMode, resets = _view.mode == ResetMode,
+         curve = _view.mode == CurveMode;
+    BOOL trends = _view.mode == TrendsMode, scoring = _view.mode == IndexMode;
+    BOOL steps = curve && choice == 2, evidence = curve && choice == 3;
+    TrendDetail detail = trends ? (TrendDetail)(choice - 1) : PeriodDetail;
+    ScoreExport format = scoring ? (ScoreExport)(choice - 1) : DailyScores;
+    NSString *contents = scoring    ? scoreCSV(_view.scores, format)
                          : trends   ? trendCSV(_view.trend.report, detail)
                          : evidence ? csv(_view.account, _view.five)
                          : steps    ? stepCSV(_view.steps)
@@ -560,7 +598,8 @@
     if (scoring)
         p.nameFieldStringValue =
             [NSString stringWithFormat:@"%@-%@-index%@.csv", providerName(_view.source),
-                                       _view.five ? @"5h" : @"weekly", scoreEvidence ? @"-evidence" : @""];
+                                       _view.five ? @"5h" : @"weekly",
+                                       @[ @"", @"-hourly", @"-evidence" ][format]];
     if (trends)
         p.nameFieldStringValue =
             [NSString stringWithFormat:@"usage-%@-%@-%@.csv", _view.trend.monthly ? @"month" : @"week",
@@ -706,12 +745,28 @@
                          action:@selector(showTrendMenu:)
                             tag:0];
     _trendControls = @[ _trendWeek, _trendMonth, _trendMetric, _trendSource, _trendModel ];
+    _indexDaily = [self button:@"Daily"
+                        symbol:nil
+                           tip:@"Daily index"
+                          rect:NSMakeRect(585, 21, 70, 37)
+                          kind:FilterButton
+                        action:@selector(changeIndexPeriod:)
+                           tag:0];
+    _indexHourly = [self button:@"Hourly"
+                         symbol:nil
+                            tip:@"Hourly index for the selected day"
+                           rect:NSMakeRect(660, 21, 75, 37)
+                           kind:FilterButton
+                         action:@selector(changeIndexPeriod:)
+                            tag:1];
     _view.selectScore = ^(int offset, NSString *model) {
         Controller *controller = weakController;
         if (model != nil && controller.view.scores.days.count) {
             controller.anchorDay = controller.view.scores.days[offset].start;
             controller.model = model;
         }
+        if (offset != controller.view.scoreOffset)
+            controller.view.scoreHour = 0;
         controller.view.scorePointer = NSZeroPoint;
         controller.view.scoreOffset = offset;
         [controller layout];

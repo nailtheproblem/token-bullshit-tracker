@@ -96,6 +96,30 @@ static void codex(void) {
     verify(Codex, YES, 3000, 73);
     append(file, [partial substringFromIndex:73]);
     verify(Codex, YES, 3400, (Count)partial.length);
+
+    // A delayed deadline and the next reset arrive in separate live updates
+    // to the same hourly row. Replaying from disk must preserve both.
+    check(unlink(file.fileSystemRepresentation) == 0);
+    Count early = timestamp(@"2024-02-29T00:30:00Z") / 1000;
+    NSString *(^reading)(int, int, int) = ^NSString *(int minute, int number, int cycle) {
+        NSString *deadline = [NSString stringWithFormat:@"%lld", early + cycle * 18000];
+        return [event(minute, number, 100) stringByReplacingOccurrencesOfString:@"1800000000"
+                                                                    withString:deadline];
+    };
+    append(file, reading(1, 1, 0));
+    append(file, reading(15, 4, 0));
+    append(file, reading(305, 7, 1));
+    Reports *before = verify(Codex, YES, 300, -1);
+    Count n = append(file, reading(335, 10, 2));
+    Reports *after = verify(Codex, YES, 400, n);
+    check(boundaries(before[@""]).length == sizeof(Boundary));
+    NSData *points = boundaries(after[@""]);
+    check(points.length == 2 * sizeof(Boundary));
+    const Boundary *b = points.bytes;
+    check(b[0].at == early && b[1].at == early + 18000);
+    check(b[0].origin == OriginScheduled && b[1].origin == OriginScheduled);
+    ActivePage page = activePage(after[@""], after[@""], 0, NO);
+    check(page.count == 2 && page.resetCounts[0] == 1 && page.resetCounts[1] == 1);
 }
 static void claude(void) {
     NSString *dir = [claudeHome() stringByAppendingPathComponent:@"projects"];

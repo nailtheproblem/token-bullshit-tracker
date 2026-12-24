@@ -7,7 +7,7 @@ Use the macOS app or the terminal watcher to compare local token counts with cha
 | Task | Where to start |
 | --- | --- |
 | Set up the app or CLI | [Install](#install) · [Upgrading](#upgrading) · [Uninstall](#uninstall) |
-| Compare a day with similar work | [Bullshit Index](#bullshit-index) · [Scoring rules](measurement.md#bullshit-index) |
+| Compare a day or an hour with similar work | [Bullshit Index](#bullshit-index) · [Scoring rules](measurement.md#bullshit-index) |
 | Inspect weekly, monthly or model changes | [Usage trends](#usage-trends) |
 | Check an unusual hour | [Compare hourly usage](#compare-hourly-usage) · [Interpret the readings](#interpret-the-readings) |
 | Check consumption across a cycle | [Quota analysis](#quota-analysis) · [Verify the CSV exports](measurement.md#verification) |
@@ -97,9 +97,13 @@ The arrows move by 24 clock hours in **Overview**. In **Tokens / 1 pp**, each pa
 
 ## Bullshit Index
 
-Select **Bullshit Index** in the sidebar. The dial compares one active KST day with up to 28 earlier calendar days for the same provider and quota window. For the current day, the cutoff is the start of the current hour. Use the arrows for older or newer active days. **Latest** returns to the last day with completed activity, even if it has no score.
+Select **Bullshit Index** in the sidebar. The dial starts in **Daily** mode and compares one active KST day with up to 28 earlier calendar days for the same provider and quota window. For the current day, the cutoff is the start of the current hour. Use the arrows for older or newer active days. **Latest** returns to the last day with completed activity, even if it has no score.
 
 ![The five-colour gauge with daily scores, checks and per-model references](index.png)
+
+Choose **Hourly** to inspect the selected day. Each column is one clock hour in Korea Standard Time, from 00 to 23. Select a bar or dash to update the dial, the comparison, the sensitivity checks and the model reference. A blank column has no completed local activity. A dash marks an active hour that did not qualify. A short green bar at zero is a measured result. Violet markers show resets, including those during gaps. The arrows still change the day. **Latest** follows the newest completed active hour. **Daily** returns to the same date.
+
+![Hourly index with the 12:00 to 13:00 KST interval selected](index-hourly.png)
 
 The **Quota drain** panel compares the provider’s reported change in percentage points (pp) with a model-adjusted estimate for the matched work. The signed percentage in that panel measures the change relative to the expected amount. The dial measures the excess as a share of the observed amount. For example, 10 pp expected and 15 pp observed gives +50% drain and an index of 33.3.
 
@@ -111,14 +115,14 @@ The **Quota drain** panel compares the provider’s reported change in percentag
 | 4 · Very high | 60 to under 80 | 2.5× to under 5× |
 | 5 · Extreme | 80 to 100 | 5× or more |
 
-The colours mark display ranges, with the lower boundary included. **Unrated** means the comparison could not meet the sample rules. Its dial has no needle and the daily bar shows a dash. A green zero means observed drain was at or below the reference.
+The colours mark display ranges, with the lower boundary included. **Unrated** means the comparison could not meet the sample rules. Its dial has no needle and the bar shows a dash. A green zero means observed drain was at or below the reference.
 
-The needle shows the point estimate. **Inconclusive** means a positive estimate could fall to zero if each quota reading was rounded by up to 0.5 pp. **Lower level possible** means the excess remains positive under that assumption, but the level could fall. Both use muted colours. The daily CSV keeps the estimated level and reports the rounding result separately in `rounding_status`.
+The needle shows the point estimate. **Inconclusive** means a positive estimate could fall to zero if each quota reading was rounded by up to 0.5 pp. **Lower level possible** means the excess remains positive under that assumption, but the level could fall. Both use muted colours. Each index CSV keeps the estimated level and reports the rounding result separately in `rounding_status`.
 
 - **Daily index** shows up to 14 active days. Hover for the value or the reason a score is missing. Select a day to inspect it. A violet arrow identifies a day containing a reset. Read **Reset history** for the boundary and its evidence.
-- **Sample coverage** counts the matched tokens used for scoring as a share of all logged tokens in the selection. Each model needs at least 12 similar prior hours on three days with 5 pp consumed across those hours. A day must retain at least three hours, half the local tokens and 3 expected pp.
+- **Sample coverage** counts the matched tokens used for scoring as a share of all logged tokens in the selection. Each model needs at least 12 similar prior hours on three days with 5 pp consumed across those hours. Both views require at least 50% matched token coverage. Daily scores need three matched hours and 3 expected pp. Hourly scores need one completed hour and 1 expected pp. Each hour is matched separately against prior days, so averaging hourly scores will generally give a different result from the daily score.
 - **Sensitivity checks** shows how far the score could move under a rounding assumption, when omitting each prior day in turn, after excluding recovered dips and after removing cache reads. A dash means that calculation lacks comparable data. A range that includes zero is compatible with no excess under that check.
-- **Model references** shows which models had enough comparable earlier work. Select a row to narrow the view to that model, then select it again to return to all models. **Export CSV** offers the daily report and the hourly inputs for the selected provider, window and model.
+- **Model references** shows which models had enough comparable earlier work. Select a row to narrow the view to that model, then select it again to return to all models. **Export CSV** offers **Daily index**, **Hourly index** and **Hourly evidence** for all available dates with the selected provider, window and model. Evidence contains the inputs used to verify either report.
 
 No score is a probability of overcharging. A large value can result from unobserved usage on another device, delayed updates or a different workload. Read the [matching rules and equations](measurement.md#bullshit-index) and [verify the exports](measurement.md#verification).
 
@@ -207,6 +211,7 @@ Run `tbt --tui` (or `tbt tui`) in a terminal. Add one provider flag, `--5h` or `
 | Home or `g` | Return to the latest data |
 | `m` / `M` | Next or previous model. Enter in Models selects a row. |
 | `w` | Switch between weekly and five-hour quota windows |
+| `d` in Bullshit Index | Toggle daily and hourly scores for the selected date. In hourly mode, use `h` / `l` for older / newer days and `j` / `k` for hours. |
 | `d` / `t` in Trends | Switch weeks and months / cycle the token metric |
 | `r` / `?` / `q` | Refresh, toggle help, quit |
 
@@ -225,7 +230,7 @@ For a source installation, use `~/.local/bin/tbt` if the install directory is ou
 | Command | Purpose |
 | --- | --- |
 | `tbt --help` | List CLI options |
-| `tbt --version` | Show the version and build number. The dashboard ships in 1.7.0 build 9. |
+| `tbt --version` | Show the installed version and build number. Hourly index scores are available from 1.8.0. |
 | `tbt --tui` | Open the offline interactive dashboard (minimum 40 columns by 10 rows) |
 | `tbt tui --claude --5h` | Start with the Claude five-hour window |
 | `tbt --watch` | Follow Codex activity in the terminal |
@@ -237,6 +242,7 @@ For a source installation, use `~/.local/bin/tbt` if the install directory is ou
 | `tbt --gemini --watch` | Sample Antigravity Gemini quota and cache totals |
 | `tbt --gemini-cli` | Standalone Gemini CLI session totals |
 | `tbt --index` | Daily index for Codex weekly quota |
+| `tbt --index --hourly` | One score or reason per completed active hour, newest first. Use `--daily` for the default daily report. |
 | `tbt --index-evidence` | Closed hourly inputs to the index |
 | `tbt --claude --5h --index` | Claude five-hour index, if enough readings exist |
 | `tbt --week` | Last 12 calendar weeks including the current week, all sources and models |

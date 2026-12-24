@@ -104,12 +104,19 @@ def verify(scores, records):
     require(scores, "No exported days")
     meta = metadata(scores[0])
     days = read_hours(records, meta)
-    require(len(scores) == len(days), "Missing daily score or evidence")
+    hourly = "hour_kst" in scores[0]
+    require(hourly == ("hour_utc" in scores[0]), "Incomplete hourly columns")
+    periods = [(day, [r]) for day in sorted(days, reverse=True) for r in reversed(days[day])] if hourly else [
+        (day, days[day]) for day in sorted(days, reverse=True)]
+    require(len(scores) == len(periods), "Missing score or evidence")
     count = 0
-    for day, row in zip(sorted(days, reverse=True), scores):
-        work = days[day]
+    for (day, work), row in zip(periods, scores):
         require(metadata(row) == meta and row["day_kst"] == work[0]["day_kst"], "Wrong source or day")
-        match(row, "to_date", int(day == (int(meta[3]) + 9) // 24))
+        if hourly:
+            hour = int(work[0]["hour_utc"])
+            match(row, "hour_utc", str(hour))
+            match(row, "hour_kst", f"{(hour + 9) % 24:02d}:00")
+        match(row, "to_date", int(not hourly and day == (int(meta[3]) + 9) // 24))
         models = {r["model"] for r in work if r["usable"]}
         pairs = []
         for model in models:
@@ -129,9 +136,10 @@ def verify(scores, records):
         status = ("Incomplete source data" if int(meta[4]) else
                   "No aligned single-model hours" if not models else
                   "Limited reference history" if not pairs else
-                  "Fewer than 3 matched hours" if len(chosen) < 3 else
+                  "Fewer than 3 matched hours" if not hourly and len(chosen) < 3 else
                   "Less than 50% token coverage" if share < 50 else
-                  "Expected usage below 3 pp" if estimate + GATE_EPSILON < 3 else "Measured")
+                  "Expected usage below 1 pp" if hourly and estimate + GATE_EPSILON < 1 else
+                  "Expected usage below 3 pp" if not hourly and estimate + GATE_EPSILON < 3 else "Measured")
         for key, value in dict(status=status, raw_tokens=raw, scored_tokens=tokens,
                                coverage_percent=share, active_hours=len(work), scored_hours=len(chosen),
                                models=len(pairs), reference_hours=len(prior), reference_days=len(dates),
@@ -179,4 +187,5 @@ if __name__ == "__main__":
     with args.index.open(newline="") as a, args.evidence.open(newline="") as b:
         rows = list(csv.DictReader(a))
         scored = verify(rows, csv.DictReader(b))
-        print(f"Verified {len(rows)} active days, {scored} scored, {len(rows)-scored} unrated")
+        unit = "hours" if "hour_kst" in rows[0] else "days"
+        print(f"Verified {len(rows)} active {unit}, {scored} scored, {len(rows)-scored} unrated")

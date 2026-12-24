@@ -21,11 +21,11 @@ typedef NS_ENUM(int, ResetOrigin) {
 // Hour snapshots are compared as bytes. Keep padding explicit and zero-initialised.
 typedef struct {
     Count boundary, priorDeadline, nextDeadline, priorSeen, postTime, postID;
-    BOOL noManual, staged;
-    unsigned char padBeforeOrigin[2];
+    // A scheduled reset from an earlier hour confirmed alongside a newer one.
+    Count deferredReset;
+    BOOL noManual, staged, estimated;
+    unsigned char padBeforeOrigin;
     ResetOrigin origin;
-    BOOL estimated;
-    unsigned char padBeforeCounters[7];
     Count hour, total, cached, input, output, t3, seen, reset;
     Count startMS, endMS, prefix, unpaired, unpairedCached, unpairedOutput;
     double first, last;

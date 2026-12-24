@@ -74,10 +74,24 @@ static Reports *exampleScores(Count now) {
     return @{@"" : all, @"gpt-5.1-codex" : modelA, @"gpt-5-mini" : modelB};
 }
 
+// Exercise both export entry points without opening modal UI or writing files.
+@interface PreviewController : Controller
+@property NSMenu *options;
+@property NSInteger choice;
+@end
+@implementation PreviewController
+- (void)showExportMenu:(NSMenu *)menu {
+    self.options = menu;
+}
+- (void)writeExport:(NSInteger)choice {
+    self.choice = choice;
+}
+@end
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        Controller *c = [Controller new];
+        PreviewController *c = [PreviewController new];
         [c setup];
         if (!c.providers[Codex].image.isValid || ![c.providers[Codex].title isEqual:@"ChatGPT"])
             return 1;
@@ -130,9 +144,9 @@ int main(void) {
         c.view.account = data;
         c.view.stats = (ScanStats){.weekly = {c.view.now, (end + 55) * 3600, used},
                                    .shortTerm = {c.view.now, (end + 4) * 3600, 23}};
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 11; i++) {
             c.view.mode = (ScreenMode[]){RateMode,  UsageMode,  UsageMode,  ModelsMode, ResetMode,
-                                         CurveMode, TrendsMode, TrendsMode, IndexMode,  IndexMode}[i];
+                                         CurveMode, TrendsMode, TrendsMode, IndexMode, IndexMode, IndexMode}[i];
             c.view.source = i == 2 || i == 3 ? Claude : Codex;
             c.view.ratesOnly = i == 0;
             if (i == 3) {
@@ -211,6 +225,14 @@ int main(void) {
                 frame = root.bounds;
             }
             if (i == 9) {
+                [c changeIndexPeriod:c.indexHourly];
+                [c.view scoreClick:NSMakePoint(94 + 12.5 * 797 / 24, 492)];
+                [w setContentSize:NSMakeSize(Width + SidebarWidth,
+                                             c.view.scoreHeight - BodyTop + HeaderHeight)];
+                frame = root.bounds;
+            }
+            if (i == 10) {
+                [c changeIndexPeriod:c.indexDaily];
                 c.view.scoreOffset = (int)c.view.scores.days.count - 1;
                 [w setContentSize:NSMakeSize(Width + SidebarWidth, 829)];
                 frame = root.bounds;
@@ -225,7 +247,7 @@ int main(void) {
             NSString *path = @[
                 @"docs/dashboard.png", @"build/usage.png", @"build/claude.png", @"docs/models.png",
                 @"docs/resets.png", @"docs/curve.png", @"docs/trends.png", @"build/hourly-trend.png",
-                @"docs/index.png", @"build/unrated.png"
+                @"docs/index.png", @"docs/index-hourly.png", @"build/unrated.png"
             ][i];
             if (![[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path
                                                                                            atomically:YES])
@@ -237,16 +259,63 @@ int main(void) {
         NSCAssert(c.view.scoreOffset == 0 && c.view.scores.days.count == 20, @"Latest active day");
         NSCAssert(c.view.scores.days[0].status == ScoreReady, @"Rated day");
         [c.view scoreClick:NSMakePoint(250, 492)];
-        ScoreDay *selected = c.view.scores.days[c.view.scoreOffset];
+        ScorePeriod *selected = c.view.scores.days[c.view.scoreOffset];
         NSCAssert(c.view.scoreOffset > 0, @"Select a historical day");
+        [c changeIndexPeriod:c.indexHourly];
+        NSCAssert(c.indexHourly.primary && !c.indexDaily.primary && !c.indexHourly.hidden,
+                  @"Hourly controls");
+        NSCAssert([c.view.scoreRange containsString:@"17:00–18:00"], @"Latest hour of selected day");
+        [c.view scoreClick:NSMakePoint(94 + 10.5 * 797 / 24, 492)];
+        NSCAssert(c.view.scoreHour == selected.start + 10, @"Click selects a KST hour");
+        [c.view scoreClick:NSMakePoint(94 + 6.5 * 797 / 24, 492)];
+        NSCAssert(c.view.scoreHour == selected.start + 10, @"A blank slot is not a zero");
         [c.view scoreClick:NSMakePoint(110, 946)];
+        NSCAssert(c.view.scoreHour == selected.start + 10 && [c.view.scoreRange containsString:@"10:00"],
+                  @"Model selection retains the same hour");
         NSCAssert(c.model.length && c.view.scores.days[c.view.scoreOffset].start == selected.start,
                   @"Model selection changed the target date");
         [c.view scoreClick:NSMakePoint(110, 946)];
         NSCAssert(!c.model.length, @"Clear score model");
+        [c changeIndexPeriod:c.indexDaily];
+        NSCAssert(c.view.scores.days[c.view.scoreOffset].start == selected.start, @"Same day after toggle");
+        [c changeIndexPeriod:c.indexHourly];
+        [c move:c.next];
+        NSCAssert(!c.view.scoreHour && [c.view.scoreRange containsString:@"17:00"], @"Next day");
+        [c move:c.latest];
+        NSCAssert(!c.view.scoreOffset && !c.view.scoreHour, @"Latest hour");
+        [c.view scoreClick:NSMakePoint(94 + 10.5 * 797 / 24, 492)];
+        Count pinned = c.view.scoreHour;
+        Reports *original = c.reports;
+        c.reports = exampleScores(now + 86400);
+        [c layout];
+        NSCAssert(pinned && c.view.scoreHour == pinned && c.view.scoreOffset == 1,
+                  @"Refresh retains the selected hour across midnight");
+        [c move:c.latest];
+        NSCAssert(!c.view.scoreOffset && !c.view.scoreHour, @"Resume following latest");
+        c.reports = original;
+        [c layout];
+
+        NSMenuItem *command = [[NSMenuItem alloc] initWithTitle:@"Export CSV…"
+                                                       action:@selector(save:)
+                                                keyEquivalent:@"s"];
+        [c save:command];
+        NSCAssert(!c.choice && c.options.numberOfItems == 3, @"Cmd-S presents export choices");
+        for (NSInteger i = 0; i < 3; i++) {
+            NSMenuItem *option = [c.options itemAtIndex:i];
+            [NSApp sendAction:option.action to:option.target from:option];
+            NSCAssert(c.choice == i + 1, @"Export menu routing");
+        }
+        c.options = nil;
+        [c save:c.exportButton];
+        NSCAssert([[c.options itemAtIndex:1].title isEqual:@"Hourly index"], @"Toolbar hourly export");
+        [c saveChoice:command];
+        NSCAssert(c.choice == 3, @"Ignore an invalid format tag");
         c.view.mode = TrendsMode;
         [c layout];
-        NSCAssert(!c.trendMonth.hidden && c.windowPicker.hidden && c.picker.hidden, @"Trend controls");
+        NSCAssert(!c.trendMonth.hidden && c.windowPicker.hidden && c.picker.hidden && c.indexHourly.hidden &&
+                  c.indexDaily.hidden, @"Trend controls");
+        [c save:command];
+        NSCAssert([[c.options itemAtIndex:1].title isEqual:@"Daily comparison"], @"Cmd-S in Trends");
         [c.view trendClick:NSMakePoint(67, 230)];
         NSCAssert(c.view.trend.day == -1, @"Return to daily comparison");
         [c.view trendClick:NSMakePoint(650, 585)];

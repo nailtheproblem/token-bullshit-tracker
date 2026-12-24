@@ -282,6 +282,73 @@ class ScanTest(unittest.TestCase):
         index.write_text(reference.replace(",50.0000000000,3,", ",51.0000000000,3,", 1))
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
+        hourly = self.rows("--index", "--hourly")
+        self.assertEqual(len(hourly), 16)
+        self.assertEqual([h["hour_kst"] for h in hourly[:4]], ["12:00", "11:00", "10:00", "09:00"])
+        self.assertTrue(all(h["day_kst"] == "2026-01-04" and float(h["score"]) == 50
+                            and h["reference_hours"] == "12" and h["to_date"] == "0" for h in hourly[:4]))
+        self.assertTrue(all(h["status"] == "Limited reference history" and h["score"] == ""
+                            for h in hourly[4:]))
+        self.assertEqual(self.rows("--hourly", "--index", "--model", "alpha")[0]["score"], today["score"])
+        self.assertEqual(self.rows("--index", "--daily"), result)
+        with index.open("w", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(hourly[0]))
+            writer.writeheader()
+            writer.writerows(hourly)
+        checked = subprocess.run(command, capture_output=True, check=True)
+        self.assertIn(b"16 active hours, 4 scored", checked.stdout)
+        valid = index.read_text()
+        for invalid in (valid.replace(",12:00,", ",13:00,", 1),
+                        valid.replace(",50.0000000000,3,", ",51.0000000000,3,", 1)):
+            index.write_text(invalid)
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def test_index_late_mid_hour_reset(self):
+        # The 09:30 KST deadline becomes a confirmed reset at 10:05.
+        self.append({"type": "turn_context", "payload": {"model": "alpha"}},
+                    sample("00:01", 5, 100, reset=1767227400),
+                    sample("00:15", 6, 200, reset=1767227400))
+        self.assertEqual(self.rows("--index-evidence")[0]["matched_tokens"], "100")
+        self.append(sample("01:05", 1, 300), sample("01:10", 2, 400))
+        for args in ((), ("--model", "alpha")):
+            previous, current = self.rows("--index-evidence", *args)
+            self.assertTrue(int(previous["flags_mask"]) & 4)  # Reset
+            self.assertEqual(previous["matched_tokens"], "0")
+            self.assertEqual(current["matched_tokens"], "100")
+            after, before = self.rows("--index", "--hourly", *args)
+            self.assertEqual((before["hour_kst"], before["resets"], before["status"]),
+                             ("09:00", "1", "No aligned single-model hours"))
+            self.assertEqual((after["hour_kst"], after["resets"], after["status"]),
+                             ("10:00", "0", "Limited reference history"))
+
+    def test_index_two_resets_confirmed_in_one_hour(self):
+        # A late 09:30 reset and the next 14:30 reset both surface at 14:xx.
+        def event(hm, used, total, deadline):
+            e = sample(hm, used, total, reset=deadline)
+            e["payload"]["rate_limits"]["primary"]["window_minutes"] = 300
+            return e
+        early = 1767227400  # 09:30 KST
+        later = early + 5 * 3600
+        self.append({"type": "turn_context", "payload": {"model": "alpha"}},
+                    event("00:01", 8, 100, early), event("00:15", 9, 200, early),
+                    event("05:05", 2, 300, later))
+        self.assertEqual(self.rows("--5h", "--index-evidence")[0]["matched_tokens"], "0")
+        self.append(event("05:35", 1, 400, later + 5 * 3600))
+        for args in ((), ("--model", "alpha")):
+            evidence = self.rows("--5h", "--index-evidence", *args)
+            self.assertEqual(len(evidence), 2)
+            self.assertTrue(all(int(r["flags_mask"]) & 4 and r["matched_tokens"] == "0"
+                                for r in evidence))
+            hours = self.rows("--5h", "--index", "--hourly", *args)
+            self.assertEqual([(r["hour_kst"], r["resets"]) for r in hours],
+                             [("14:00", "1"), ("09:00", "1")])
+            self.assertTrue(all(r["status"] == "No aligned single-model hours" for r in hours))
+            self.assertEqual(self.rows("--5h", "--index", *args)[0]["resets"], "2")
+        resets = self.rows("--5h", "--resets")
+        self.assertEqual({r["reset_kst"] for r in resets},
+                         {"2026-01-01 09:30:00", "2026-01-01 14:30:00"})
+        self.assertLessEqual(max(int(r["hours"]) for r in resets), 4)
+
     def test_index_rejects_conflicting_modes_and_mixed_hours(self):
         self.append({"type": "turn_context", "payload": {"model": "A"}},
                     sample("01:01", 1, 100), sample("01:02", 2, 200),
@@ -289,6 +356,13 @@ class ScanTest(unittest.TestCase):
         row, = self.rows("--index")
         self.assertEqual((row["status"], row["score"]), ("No aligned single-model hours", ""))
         self.assertEqual(self.rows("--index-evidence")[0]["model"], "")
+        self.assertEqual(self.rows("--index", "--hourly")[0]["status"], "No aligned single-model hours")
+        for opts in (("--hourly", "--daily"), ("--hourly", "--period", "2026-01-01"),
+                     ("--hourly", "--metric", "total"), ("--hourly", "--gemini-cli"),
+                     ("--hourly", "--tui"), ("--hourly", "--watch")):
+            self.assertEqual(subprocess.run([CLI, "--index", *opts], env=self.env, capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run([CLI, "--index-evidence", "--hourly"], env=self.env,
+                                        capture_output=True).returncode, 2)
         for arg in ("--index-evidence", "--watch", "--gemini-cli", "--week", "--curve", "--models"):
             self.assertEqual(subprocess.run([CLI, "--index", arg], env=self.env,
                                              capture_output=True).returncode, 2)

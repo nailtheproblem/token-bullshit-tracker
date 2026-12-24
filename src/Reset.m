@@ -1,21 +1,28 @@
 #import "CodexResets.h"
-static Boundary boundaryFor(Hour r) {
-    return (Boundary){.at = r.boundary,
-                      .estimated = r.estimated,
-                      .origin = r.estimated ? r.origin : OriginScheduled,
-                      .noManual = r.noManual,
-                      .staged = r.staged,
-                      .postTime = r.postTime,
-                      .postID = r.postID};
+// A delayed scheduled deadline belongs before the reset observed in the
+// reporting hour. Only the latter may have a user label or an announcement.
+static int rowBoundaries(const Hour *r, Boundary out[2]) {
+    int n = 0;
+    if (r->deferredReset)
+        out[n++] = (Boundary){.at = r->deferredReset, .origin = OriginScheduled};
+    if (r->boundary)
+        out[n++] = (Boundary){.at = r->boundary,
+                              .estimated = r->estimated,
+                              .origin = r->estimated ? r->origin : OriginScheduled,
+                              .noManual = r->noManual,
+                              .staged = r->staged,
+                              .postTime = r->postTime,
+                              .postID = r->postID};
+    return n;
 }
 NSData *boundaries(NSData *rows) {
     NSMutableData *result = [NSMutableData data];
     const Hour *a = rows.bytes;
     for (NSUInteger i = 0; i < rows.length / sizeof(Hour); i++) {
-        if (!a[i].boundary)
-            continue;
-        Boundary b = boundaryFor(a[i]);
-        [result appendBytes:&b length:sizeof b];
+        Boundary points[2];
+        int n = rowBoundaries(&a[i], points);
+        if (n)
+            [result appendBytes:points length:n * sizeof(Boundary)];
     }
     return result;
 }
@@ -28,10 +35,13 @@ Comparison compareReset(NSData *data, Boundary b, int hours, Count now) {
         return (Comparison){0};
     const Hour *a = data.bytes;
     for (NSUInteger i = 0; i < data.length / sizeof(Hour); i++) {
-        Count other = a[i].boundary;
-        if (!other || other == b.at)
-            continue;
-        span = MIN(span, other < b.at ? left - (other + 3599) / 3600 : other / 3600 - right);
+        Boundary points[2];
+        int n = rowBoundaries(&a[i], points);
+        for (int j = 0; j < n; j++) {
+            Count other = points[j].at;
+            if (other != b.at)
+                span = MIN(span, other < b.at ? left - (other + 3599) / 3600 : other / 3600 - right);
+        }
     }
     if (span <= 0 || !b.at)
         return (Comparison){0};
@@ -128,17 +138,21 @@ ActivePage activePage(NSData *data, NSData *account, int page, BOOL ratesOnly) {
         previousEnd = pageData.rows[0].hour * 3600;
     const Hour *aggregate = account.bytes;
     for (NSUInteger i = 0; i < account.length / sizeof(Hour); i++) {
-        Count t = aggregate[i].boundary;
-        if (t < previousEnd || !t)
-            continue;
-        int col = 0;
-        while (col < pageData.count && (pageData.rows[col].hour + 1) * 3600 <= t)
-            col++;
-        if (col == pageData.count)
-            continue;
-        pageData.resetCounts[col]++;
-        if (t >= pageData.markers[col].at)
-            pageData.markers[col] = boundaryFor(aggregate[i]);
+        Boundary points[2];
+        int n = rowBoundaries(&aggregate[i], points);
+        for (int j = 0; j < n; j++) {
+            Count t = points[j].at;
+            if (t < previousEnd)
+                continue;
+            int col = 0;
+            while (col < pageData.count && (pageData.rows[col].hour + 1) * 3600 <= t)
+                col++;
+            if (col == pageData.count)
+                continue;
+            pageData.resetCounts[col]++;
+            if (t >= pageData.markers[col].at)
+                pageData.markers[col] = points[j];
+        }
     }
     return pageData;
 }

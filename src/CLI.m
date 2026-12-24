@@ -9,6 +9,7 @@
 static NSString *model = @"";
 static Provider source;
 static BOOL five, listModels, resets, curve, steps, indexReport, indexEvidence;
+static BOOL hourlyIndex;
 static int report(BOOL watch) {
     @autoreleasepool {
         double start = NSProcessInfo.processInfo.systemUptime;
@@ -36,7 +37,8 @@ static int report(BOOL watch) {
         if (indexReport || indexEvidence) {
             ScoreHistory *history =
                 scoreHistory(reports, source, five, model, time(NULL), stats.errors > 0);
-            printf("%s", scoreCSV(history, indexEvidence).UTF8String);
+            ScoreExport format = indexEvidence ? HourlyEvidence : hourlyIndex ? HourlyScores : DailyScores;
+            printf("%s", scoreCSV(history, format).UTF8String);
             return stats.errors ? 1 : 0;
         }
         if (curve || steps) {
@@ -157,7 +159,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         umask(0077);
         if (argc == 2 && !strcmp(argv[1], "--version")) {
-            puts("Token BS Tracker 1.7.0 (build 9)");
+            puts("Token BS Tracker 1.8.0 (build 10)");
             return 0;
         }
         if (argc == 2 && !strcmp(argv[1], "--sync-announcements"))
@@ -233,8 +235,8 @@ int main(int argc, char **argv) {
                      "--steps] "
                      "[--models | "
                      "--model NAME] [--csv | --watch]\n"
-                     "       tbt [--codex | --claude | --gemini] [--5h] [--model NAME] --index | "
-                     "--index-evidence\n"
+                     "       tbt [--codex | --claude | --gemini] [--5h] [--model NAME]\n"
+                     "           --index [--daily | --hourly] | --index-evidence\n"
                      "       tbt --week | --month [--period YYYY-MM-DD] [--daily | --hourly]\n"
                      "           [--codex | --claude | --gemini | --gemini-cli] [--model NAME]\n"
                      "           [--metric total|uncached|input|cache|output]\n"
@@ -269,7 +271,10 @@ int main(int argc, char **argv) {
                           : hourly ? HourDetail
                                    : PeriodDetail);
         }
-        if (date || daily || hourly || hasMetric)
+        if (indexReport && daily && hourly)
+            return 2;
+        hourlyIndex = indexReport && hourly;
+        if (date || (!indexReport && (daily || hourly)) || hasMetric)
             return 2;
         if (t3) {
             if (watch || sources || five || resets || curve || steps || listModels || model.length)

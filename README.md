@@ -14,7 +14,7 @@ Ask a coding agent to rename one config key and your quota drops with the quiet 
 
 Lately, quite a few developers have wondered whether the meter has moods. I’m a heavy user myself, so I built **Token Bullshit Tracker** for macOS to see if the logs agreed.
 
-It compares local token counts from Codex, Claude Code and Gemini with the quota changes each service reports. You can see how many tokens one percentage point bought you, hour by hour and on either side of a reset. The **Bullshit Index** puts today’s drain on a five-level dial. **Usage trends** shows which models accounted for the change.
+It compares local token counts from Codex, Claude Code and Gemini with the quota changes each service reports. You can see how many tokens one percentage point bought you, hour by hour and on either side of a reset. The **Bullshit Index** shows how unusual the drain was for a day or an individual hour on a five-level dial. **Usage trends** shows which models accounted for the change.
 
 *It can’t prove foul play. It merely puts a number on how oddly expensive Tuesday felt.*
 
@@ -60,7 +60,7 @@ Run **`tbt --tui`** after a source install. For the downloaded app, use the bund
 
 Press **1–6** for hourly usage, models, the Bullshit Index, resets, trends and the T3 snapshot. **Tab** switches providers, **?** shows the keys and **q** quits. The dashboard works offline. It reads saved quota samples and refreshes only the rows that change.
 
-Use `tbt --watch` for a plain-text report or `tbt` for CSV. Already using 1.7.0? Check `tbt --version` for **build 9**. Earlier downloads need replacing to get the dashboard.
+Use `tbt --watch` for a plain-text report or `tbt` for CSV. Run `tbt --version` to check for **1.8.0 (build 10)**. If you installed a separate copy of `tbt`, update it along with the app.
 
 [All commands](docs/guide.md#terminal) · [Benchmarks](docs/benchmarks.md) · [Build without installing](docs/guide.md#build-from-source) · [Uninstall](docs/guide.md#uninstall)
 
@@ -69,6 +69,8 @@ Use `tbt --watch` for a plain-text report or `tbt` for CSV. Already using 1.7.0?
 Suppose the logs suggest a job usually costs **6 percentage points**. Today it costs **12**. The extra 6 make up half of today’s drain, so the needle lands on **50 out of 100**. A score of 50 means twice the expected drain. It would be a stretch to call it a 50% chance of skulduggery.
 
 The app looks back up to 28 days for the same provider, quota window and model, then matches the cache and output mix. It shows the actual and expected changes alongside the score. Sparse records earn **Unrated**. A score of **0** means the sample qualified and the observed drain stayed at or below its reference.
+
+Select **Hourly** in the Bullshit Index to inspect one day hour by hour. Click a bar to compare the actual and expected drain for that hour. In `tbt --tui`, press **3** then **d**. Use `tbt --index --hourly` for CSV.
 
 [How to read the dial](docs/guide.md#bullshit-index) · [Formula and sample requirements](docs/measurement.md#bullshit-index) · [Independent checker](tools/verify_index.py)
 

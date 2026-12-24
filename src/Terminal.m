@@ -204,7 +204,7 @@ static void key(int ch) {
     case 'h':
     case 'l': {
         int step = ch == 'h' ? 1 : -1;
-        if (view.page == TrendsPage) {
+        if (view.page == TrendsPage || (view.page == IndexPage && view.hourlyIndex)) {
             view.offset = MAX(0, view.offset + step);
             view.selected = 0;
         } else
@@ -212,7 +212,17 @@ static void key(int ch) {
         break;
     }
     case 'd':
-        if (view.page == TrendsPage) {
+        if (view.page == IndexPage && view.provider != GeminiCLI) {
+            // In hourly mode offset is the active day, selected is the hour within it.
+            view.hourlyIndex = !view.hourlyIndex;
+            if (view.hourlyIndex) {
+                view.offset = view.selected;
+                view.selected = 0;
+            } else {
+                view.selected = view.offset;
+                view.offset = 0;
+            }
+        } else if (view.page == TrendsPage) {
             view.monthly = !view.monthly;
             view.selected = view.offset = 0;
         }
@@ -225,7 +235,7 @@ static void key(int ch) {
         if (view.provider != GeminiCLI && kind() == Live) {
             [job cancel];
             view.five = !view.five;
-            view.selected = 0;
+            view.selected = view.offset = 0;
             view.reports = nil;
             dirty[Live] = YES;
             load();
@@ -246,6 +256,8 @@ static void key(int ch) {
         view.model =
             i == NSNotFound ? @"" : models[(i + (ch == 'm' ? 1 : models.count - 1)) % models.count];
         view.selected = 0;
+        if (view.page == IndexPage)
+            view.offset = 0;
         if (view.page == ModelsPage)
             changePage(HoursPage);
         break;
