@@ -139,6 +139,45 @@ class DashboardTest(unittest.TestCase):
         self.key(b'd', b'KST day')
         self.quit()
 
+    def test_interval_drill_down_and_back(self):
+        self.append({"type": "turn_context", "payload": {"model": "A"}},
+                    sample("01:00", 38, 2000000, 2000000), sample("01:12", 39, 5000000, 3000000),
+                    sample("01:28", 40, 12000000, 7000000), sample("01:45", 42, 20000000, 8000000))
+        self.read_until(b"1/1", self.start("--tui"))
+        raw = self.key(b"3", b"d Hourly")
+        self.assertIn(b"Tokens per 1%", raw)
+        self.assertIn(b"5.00M", raw)
+        self.assertIn(b"90.0%", raw)
+        self.key(b"d", b"> 10:00")
+        raw = self.key(b"s", b"s back")
+        self.assertIn(b"38>39", raw)
+        self.assertIn(b"39>40", raw)
+        self.assertIn(b"7000000", raw)
+        self.assertIn(b"40>42", raw)
+        self.assertIn(b"4000000  avg", raw)
+        self.assertIn(b"first", raw)
+        self.resize(40, 10)
+        self.assertIn(b"40>42", self.read_until(b"s back"))
+        self.key(b"G", b"38>39")
+        self.key(b"g", b"40>42")
+        self.key(b"s", b"> 10:00")
+        self.key(b"b", b"Unrated")
+        self.key(b"b", b"Tokens/1%")
+        self.key(b"ms", b"Select All models")
+        self.quit()
+
+    def test_interval_gap_and_jump_markers(self):
+        self.append(sample("01:00", 44, 100), sample("01:32", 44, 200),
+                    sample("01:33", 46, 300))
+        self.read_until(b"1/1", self.start("--tui"))
+        self.key(b"3", b"d Hourly")
+        raw = self.key(b"s", b"s back")
+        self.assertIn(b"44>46", raw)
+        self.assertIn(b"first gap avg", raw)
+        self.resize(40, 10)
+        self.assertIn(b"*!avg", self.read_until(b"s back"))
+        self.quit()
+
     def test_index_hour_selection_survives_refresh(self):
         self.append({"type": "turn_context", "payload": {"model": "test-model"}},
                     sample("01:01", 1, 100), sample("02:01", 2, 200))

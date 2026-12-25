@@ -132,26 +132,71 @@ static void addTokens(Hour *r, const Event *e) {
 typedef struct {
     Count previous, start, total;
     double high;
+    int opening;
+    BOOL initial, gap;
 } StepTracker;
 static void observeStep(StepTracker *s, Event e, BOOL changed, NSMutableData *steps) {
     s->total += e.total;
     if (e.percent < 0 || e.percent > 100 || !isfinite(e.percent))
         return;
-    if (!s->previous || changed || e.ms - s->previous > 1800000) {
-        *s = (StepTracker){.previous = e.ms, .high = e.percent};
+    double pct = fabs(e.percent - round(e.percent)) < 1e-8 ? round(e.percent) : e.percent;
+    BOOL whole = floor(pct) == pct;
+    if (!s->previous || changed) {
+        *s = (StepTracker){
+            .previous = e.ms, .high = pct, .start = whole ? e.ms : 0, .opening = (int)pct, .initial = YES};
         return;
     }
+    // Preserve both endpoints across an observation gap in the same window.
+    // A repeated or stale reading after the pause must not discard earlier tokens.
+    BOOL afterPause = e.ms - s->previous > 1800000;
+    s->gap |= afterPause;
     s->previous = e.ms;
-    if (e.percent <= s->high)
+    if (pct <= s->high)
         return;
-    if (s->start && e.ms > s->start && s->total > 0 && e.percent == s->high + 1 &&
-        floor(e.percent) == e.percent) {
-        QuotaStep row = {.from = s->start, .to = e.ms, .total = s->total, .used = (int)e.percent};
+    s->high = pct;
+    if (!whole)
+        return;
+    // Keep jumps intact. Unknown intermediate thresholds have no timestamps
+    // or token counts. Never divide one jump into fabricated observations.
+    if (s->start && e.ms > s->start && s->total > 0) {
+        QuotaStep row = {.from = s->start,
+                         .to = e.ms,
+                         .total = s->total,
+                         .used = (int)pct,
+                         .points = (uint8_t)((int)pct - s->opening),
+                         .initial = s->initial,
+                         .gap = s->gap};
         [steps appendBytes:&row length:sizeof row];
     }
     s->start = e.ms;
     s->total = 0;
-    s->high = e.percent;
+    s->opening = (int)pct;
+    // The first sample after a pause can itself be a partial baseline.
+    s->initial = afterPause;
+    s->gap = NO;
+}
+BOOL hasWholeSteps(NSData *steps) {
+    const QuotaStep *rows = steps.bytes;
+    for (NSUInteger i = 0; i < steps.length / sizeof(QuotaStep); i++)
+        if (wholeStep(rows[i]))
+            return YES;
+    return NO;
+}
+static NSUInteger lowerStep(NSData *steps, Count hour) {
+    const QuotaStep *rows = steps.bytes;
+    NSUInteger low = 0, high = steps.length / sizeof(QuotaStep);
+    while (low < high) {
+        NSUInteger mid = low + (high - low) / 2;
+        if (rows[mid].to / 3600000 < hour)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return low;
+}
+NSRange stepRange(NSData *steps, Count startHour, Count endHour) {
+    NSUInteger first = lowerStep(steps, startHour);
+    return NSMakeRange(first, lowerStep(steps, MAX(startHour, endHour)) - first);
 }
 // Collapse events sharing a millisecond before assigning the right-closed interval (start, end].
 // Raw hourly totals remain available even for tokens outside a comparable interval.
@@ -167,14 +212,15 @@ static void closeBatch(Alignment *state, Hour *r, NSMutableData *steps) {
     Event e = state->batch, prev = state->previous;
     BOOL changed = prev.ms && e.reset && prev.reset && llabs(e.reset - prev.reset) > 90;
     BOOL scheduled = changed && prev.reset >= prev.ms / 1000 && prev.reset <= e.ms / 1000;
+    BOOL expired = prev.reset && prev.reset <= e.ms / 1000;
     BOOL bad = state->conflict;
     if (bad)
         r->flags |= Conflict;
     if (steps) {
-        if (bad || state->broken || (e.percent >= 0 && (!e.reset || e.reset <= e.ms / 1000)))
+        if (bad || (e.percent >= 0 && (!e.reset || e.reset <= e.ms / 1000)))
             state->tracker = (StepTracker){0};
         else
-            observeStep(&state->tracker, e, changed, steps);
+            observeStep(&state->tracker, e, changed || expired || state->broken, steps);
     }
     if (e.percent < 0) {
         if (e.total > 0 && !state->firstPending)
@@ -184,7 +230,7 @@ static void closeBatch(Alignment *state, Hour *r, NSMutableData *steps) {
     BOOL gap = !prev.ms || e.ms - prev.ms > 1800000;
     BOOL newHour = r->first < 0;
     if (newHour) {
-        BOOL fresh = gap || state->broken ||
+        BOOL fresh = gap || expired || state->broken ||
                      (state->firstPending && state->firstPending / 3600000 < r->hour) || changed;
         if (fresh) {
             r->flags |= Partial | Single;
@@ -202,6 +248,8 @@ static void closeBatch(Alignment *state, Hour *r, NSMutableData *steps) {
         r->flags &= ~Single;
         if (gap)
             r->flags |= Gap;
+        if (expired && !changed)
+            r->flags |= Deadline;
     }
     if (changed) {
         if (scheduled || e.percent < prev.percent) {
@@ -462,8 +510,8 @@ static Reports *scanLogs(Provider source, BOOL five, ScanStats *stats, NSData **
 Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
     return scanLogs(source, five, stats, steps, NO);
 }
-Reports *scanLocal(Provider source, BOOL five, ScanStats *stats) {
-    return scanLogs(source, five, stats, NULL, YES);
+Reports *scanLocal(Provider source, BOOL five, ScanStats *stats, NSData **steps) {
+    return scanLogs(source, five, stats, steps, YES);
 }
 BOOL valid(Hour r) {
     return r.first >= 0 && r.first < 100 && r.last >= r.first && r.last <= 100 &&

@@ -7,6 +7,7 @@ Use the macOS app or the terminal watcher to compare local token counts with cha
 | Task | Where to start |
 | --- | --- |
 | Set up the app or CLI | [Install](#install) · [Upgrading](#upgrading) · [Uninstall](#uninstall) |
+| See the tokens behind each 1% change | [Tokens per 1%](#bullshit-index) |
 | Compare a day or an hour with similar work | [Bullshit Index](#bullshit-index) · [Scoring rules](measurement.md#bullshit-index) |
 | Inspect weekly, monthly or model changes | [Usage trends](#usage-trends) |
 | Check an unusual hour | [Compare hourly usage](#compare-hourly-usage) · [Interpret the readings](#interpret-the-readings) |
@@ -97,7 +98,24 @@ The arrows move by 24 clock hours in **Overview**. In **Tokens / 1 pp**, each pa
 
 ## Bullshit Index
 
-Select **Bullshit Index** in the sidebar. The dial starts in **Daily** mode and compares one active KST day with up to 28 earlier calendar days for the same provider and quota window. For the current day, the cutoff is the start of the current hour. Use the arrows for older or newer active days. **Latest** returns to the last day with completed activity, even if it has no score.
+Open **Bullshit Index → Tokens per 1%**. Select a day, then choose **Hourly** to inspect its clock hours in KST. The arrows move between active days. **Latest** returns to the most recent completed activity. Both views stop at the start of the current hour.
+
+![Daily tokens per 1% with individual intervals below the chart](tokens-per-percent.png)
+
+The headline divides **total local tokens** by **measured quota used**. When readings cover only some tokens, the estimate can be high. The coverage label shows the proportion that fell between valid readings. A dash means there is no usable increase. For the rate using only those covered tokens, see [Tokens / 1 pp](#compare-hourly-usage).
+
+With **All models** selected, the list below the chart shows each recorded interval, newest first. The closing time determines its hour and day. An interval can start in an earlier hour. The period average uses tokens logged within the period, so the rows need not add up to the headline.
+
+![Three separate readings behind a 4 million token average](percent-hourly.png)
+
+- **First** marks the first interval after a new baseline. Its start may be missing.
+- **Gap** marks a pause of more than 30 minutes between quota readings in the same window. The count includes local work on both sides of the pause. Other devices and delayed quota updates can affect it.
+- **avg** marks a jump. A 2 pp jump with 10 million tokens gives 5 million per point on average. The two individual counts are unknown.
+- **Export CSV → 1% intervals** includes all such records for the selected account window across completed hours. Individual intervals belong to the account. A model filter hides them and disables this export.
+
+### BS score
+
+Select **BS score** to compare the same day or hour with similar work from up to 28 earlier calendar days. Switching metrics keeps the date, hour and filters.
 
 ![The five-colour gauge with daily scores, checks and per-model references](index.png)
 
@@ -211,7 +229,9 @@ Run `tbt --tui` (or `tbt tui`) in a terminal. Add one provider flag, `--5h` or `
 | Home or `g` | Return to the latest data |
 | `m` / `M` | Next or previous model. Enter in Models selects a row. |
 | `w` | Switch between weekly and five-hour quota windows |
-| `d` in Bullshit Index | Toggle daily and hourly scores for the selected date. In hourly mode, use `h` / `l` for older / newer days and `j` / `k` for hours. |
+| `d` in Bullshit Index | Toggle days and hours. In hourly mode, use `h` / `l` for older / newer days and `j` / `k` for hours. |
+| `s` in Bullshit Index | Open or close individual intervals. Scroll with `j` / `k`, page with `h` / `l`. Narrow terminals use `*` for a first interval and `!` for a gap. |
+| `b` in Bullshit Index | Switch between tokens per 1% and the BS score. |
 | `d` / `t` in Trends | Switch weeks and months / cycle the token metric |
 | `r` / `?` / `q` | Refresh, toggle help, quit |
 
@@ -230,7 +250,7 @@ For a source installation, use `~/.local/bin/tbt` if the install directory is ou
 | Command | Purpose |
 | --- | --- |
 | `tbt --help` | List CLI options |
-| `tbt --version` | Show the installed version and build number. Hourly index scores are available from 1.8.0. |
+| `tbt --version` | Show the installed version and build number. Version 1.9.0 adds tokens per 1% and individual intervals to the index. |
 | `tbt --tui` | Open the offline interactive dashboard (minimum 40 columns by 10 rows) |
 | `tbt tui --claude --5h` | Start with the Claude five-hour window |
 | `tbt --watch` | Follow Codex activity in the terminal |
@@ -241,8 +261,9 @@ For a source installation, use `~/.local/bin/tbt` if the install directory is ou
 | `tbt --claude --5h` | Five-hour Claude quota and local tokens |
 | `tbt --gemini --watch` | Sample Antigravity Gemini quota and cache totals |
 | `tbt --gemini-cli` | Standalone Gemini CLI session totals |
-| `tbt --index` | Daily index for Codex weekly quota |
-| `tbt --index --hourly` | One score or reason per completed active hour, newest first. Use `--daily` for the default daily report. |
+| `tbt --index` | Daily tokens per 1%, measured quota, coverage inputs and score for Codex weekly quota |
+| `tbt --index --hourly` | The same metrics for each completed active hour, newest first. Use `--daily` for the daily report. |
+| `tbt --index --steps` | Individual account intervals by closing date and hour, including first intervals and jumps. Accepts a quota provider and `--5h`. |
 | `tbt --index-evidence` | Closed hourly inputs to the index |
 | `tbt --claude --5h --index` | Claude five-hour index, if enough readings exist |
 | `tbt --week` | Last 12 calendar weeks including the current week, all sources and models |

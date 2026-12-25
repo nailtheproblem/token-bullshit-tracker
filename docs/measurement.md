@@ -48,7 +48,30 @@ The default cycle is the most recent one with positive measured change in both h
 
 ## Bullshit Index
 
-The index describes the positive excess in **observed** quota drain relative to a personal, historical reference. The estimate is conditional on this Mac’s logs. Neither the score nor its colour is a calibrated risk or a statistical test. All thresholds below are fixed product choices. They do not come from provider pricing.
+### Tokens per 1%
+
+For each completed KST hour with local activity, take the change between eligible readings under the observation rules above. Across a day, sum the changes before dividing. Use the all-model row once for account-wide results. A filtered model can supply a change only for hours in which it accounts for all local tokens. Historical peers are unnecessary.
+
+| CSV field | Meaning |
+| --- | --- |
+| `raw_tokens` | All selected local tokens in the period, including cache reads, flat hours and unpaired tokens |
+| `measured_pp` | Sum of eligible increases in percentage points, excluding recoveries already counted in the same quota window. Blank if there are no paired readings |
+| `measured_hours`, `measured_tokens` | Number of eligible hours and token volume between their endpoints |
+| `tokens_per_1pct` | `raw_tokens / measured_pp`. Blank for a failed scan, missing readings or no net increase |
+
+Token coverage here is `measured_tokens / raw_tokens`. The historical score has a separate coverage field, `coverage_percent`, which counts only matched work with sufficient reference history. For 12 million local tokens, 10 million covered and 2 pp measured, the period estimate is 6 million per point at 83.3% coverage. The matched-only **Tokens / 1 pp** chart gives 5 million. Incomplete observations can inflate the period estimate.
+
+For the direct rate, each eligible hour contributes `max(0, last_pp − max(first_pp, prior_peak_pp))`. The evidence export includes the highest closing reading of earlier eligible increases in the same account window. For example, a rise from 39 to 40, a stale 39 in a later hour and a recovery to 41 contribute 2 pp in total. This guard applies across KST midnight and model filters. A new window clears the peak. The historical BS score retains its own endpoint and peer rules.
+
+**Individual intervals** use timestamps from the same event stream. Track the first arrival at each rising whole percentage, counting local tokens in (start, end]. A valid change from 38 to 39 followed by 39 to 40 gives two separate counts. Repeated or lower readings do not open a second interval. An expired deadline, a change beyond the 90-second tolerance or a conflicting sample breaks continuity. Fractional readings contribute to period changes and cannot establish a missing whole threshold. Timestamps describe local observations. The exact debit time and any rounding applied by the provider remain unknown.
+
+`tbt --index --steps` assigns each interval to its closing KST hour once, even across midnight. `from_ms` and `until_ms` are Unix milliseconds. `initial=1` indicates a possibly incomplete first interval. `averaged=1` means multiple points were crossed in one observation and only the aggregate token count was available. Its per-point value is `total_tokens / change_pp`. No intermediate boundary is inferred.
+
+`gap_over_30m=1` preserves the recorded endpoints when more than 30 minutes separate any two quota samples in the same window. A gap can span repeated readings. These intervals do not override the hourly eligibility rules. The separate `tbt --steps` and **Quota analysis** retain only consecutive single-point intervals beyond the initial baseline with no such gap.
+
+### BS score
+
+The score describes the positive excess in **observed** quota drain relative to a personal, historical reference. The estimate is conditional on this Mac’s logs. Neither the score nor its colour is a calibrated risk or a statistical test. All thresholds below are fixed product choices. They do not come from provider pricing.
 
 ### Matching
 

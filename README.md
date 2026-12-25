@@ -32,7 +32,7 @@ Upgrading from the previous name? Quit the old app and any `tbd` or `tusd` watch
 
 The app has an ad hoc signature and no Apple notarization. If macOS can’t verify the developer, check the source and [checksum](docs/guide.md#verify-the-download). For a download you trust, [Apple’s guide](https://support.apple.com/en-us/102445) explains how to use **System Settings → Privacy & Security → Open Anyway**.
 
-Choose a provider in the sidebar, then open **Tokens / 1 pp**. Select **Weekly** or **5 hours** where available. If the chart is empty, turn off **Rates only** and check the [Sample column](docs/guide.md#interpret-the-readings).
+Choose a provider, then open **Bullshit Index → Tokens per 1%**. Select a day or switch to **Hourly**. For the current hour and tokens covered by paired readings only, open **Tokens / 1 pp** and check the [Sample column](docs/guide.md#interpret-the-readings).
 
 <details>
 <summary><strong>Build from source</strong></summary>
@@ -60,17 +60,25 @@ Run **`tbt --tui`** after a source install. For the downloaded app, use the bund
 
 Press **1–6** for hourly usage, models, the Bullshit Index, resets, trends and the T3 snapshot. **Tab** switches providers, **?** shows the keys and **q** quits. The dashboard works offline. It reads saved quota samples and refreshes only the rows that change.
 
-Use `tbt --watch` for a plain-text report or `tbt` for CSV. Run `tbt --version` to check for **1.8.0 (build 10)**. If you installed a separate copy of `tbt`, update it along with the app.
+Use `tbt --watch` for a plain-text report or `tbt` for CSV. Run `tbt --version` to check for **1.9.0 (build 11)**. If you installed a separate copy of `tbt`, update it along with the app.
 
 [All commands](docs/guide.md#terminal) · [Benchmarks](docs/benchmarks.md) · [Build without installing](docs/guide.md#build-from-source) · [Uninstall](docs/guide.md#uninstall)
 
 ## The Bullshit Index
 
+**Tokens per 1%** divides all local tokens in the selected day or hour by the measured quota change. The example below shows 12 million tokens for 3 percentage points. The average is 4 million, but the three individual readings were **3 million, 5 million and 4 million**.
+
+![Synthetic hourly example with the three intervals from 8% to 11%](docs/percent-hourly.png)
+
+Choose **All models** to see local tokens between reported readings. **First** marks a possibly incomplete start. **Gap** means more than 30 minutes passed between readings. A jump from 38% to 40% shows a combined total and an average. Partial coverage can inflate the period average. The logs cannot establish the exact moment a provider applied a charge.
+
+In `tbt --tui`, press **3** for the index, **d** for hours, **s** for intervals and **b** for the comparison. Export with `tbt --index`, `tbt --index --hourly` or `tbt --index --steps`.
+
+### BS score
+
 Suppose the logs suggest a job usually costs **6 percentage points**. Today it costs **12**. The extra 6 make up half of today’s drain, so the needle lands on **50 out of 100**. A score of 50 means twice the expected drain. It would be a stretch to call it a 50% chance of skulduggery.
 
 The app looks back up to 28 days for the same provider, quota window and model, then matches the cache and output mix. It shows the actual and expected changes alongside the score. Sparse records earn **Unrated**. A score of **0** means the sample qualified and the observed drain stayed at or below its reference.
-
-Select **Hourly** in the Bullshit Index to inspect one day hour by hour. Click a bar to compare the actual and expected drain for that hour. In `tbt --tui`, press **3** then **d**. Use `tbt --index --hourly` for CSV.
 
 [How to read the dial](docs/guide.md#bullshit-index) · [Formula and sample requirements](docs/measurement.md#bullshit-index) · [Independent checker](tools/verify_index.py)
 
@@ -86,7 +94,7 @@ Compare weeks or months across providers, then select a model and a day to see t
 
 ## Reading the chart
 
-When quota usage rises from 38% to 39%, you’ve used **one percentage point (pp)**. Taller bars mean more tokens per point. The app counts only tokens between comparable readings for this calculation. Here are two hours from the January 10 example above.
+When quota usage rises from 38% to 39%, you’ve used **one percentage point (pp)**. Taller bars mean more tokens per point. The **Tokens / 1 pp** chart counts only tokens between comparable readings. Here are two hours from the January 10 example above.
 
 | Hour (KST) | Matched tokens ÷ pp | Tokens / 1 pp |
 | --- | ---: | ---: |

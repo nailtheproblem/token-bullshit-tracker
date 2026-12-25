@@ -57,10 +57,17 @@ typedef NSDictionary<NSString *, NSData *> Reports;
 // Empty key = all models. Each other key contains one model's hourly rows.
 typedef struct {
     Count from, to, total; // Millisecond timestamps and local tokens between consecutive thresholds.
-    int used, reserved; // Explicitly zero the tail compared by NSData snapshots.
+    int used;              // Closing whole percentage.
+    uint8_t points, initial, gap, reserved; // A pause and a partial baseline can coexist.
 } QuotaStep;
+static inline BOOL wholeStep(QuotaStep s) {
+    return s.points == 1 && !s.initial && !s.gap;
+}
+BOOL hasWholeSteps(NSData *steps);
+// Ordered by closing timestamp. Each interval belongs to one KST hour or day.
+NSRange stepRange(NSData *steps, Count startHour, Count endHour);
 Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps);
-Reports *scanLocal(Provider source, BOOL five, ScanStats *stats);
+Reports *scanLocal(Provider source, BOOL five, ScanStats *stats, NSData **steps);
 NSString *claudeHome(void);
 typedef struct {
     Count tokens;

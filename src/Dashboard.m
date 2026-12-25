@@ -662,7 +662,8 @@ static NSString *scenarioLabel(Range r) {
             const QuotaStep *a = _steps.bytes;
             for (NSUInteger j = 0; j < _steps.length / sizeof(QuotaStep); j++) {
                 QuotaStep r = a[j];
-                if (r.from < 1000 * c.begin || r.to >= 1000 * c.end || r.used < 1 || r.used > 100)
+                if (!wholeStep(r) || r.from < 1000 * c.begin || r.to >= 1000 * c.end || r.used < 1 ||
+                    r.used > 100)
                     continue;
                 QuotaStep *col = &columns[r.used - 1];
                 // Discard ambiguous repeats at one level in the same cycle.

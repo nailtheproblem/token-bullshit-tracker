@@ -146,8 +146,31 @@ NSString *stepCSV(NSData *steps) {
     const QuotaStep *a = steps.bytes;
     for (NSUInteger i = 0; i < steps.length / sizeof(QuotaStep); i++) {
         QuotaStep row = a[i];
+        if (!wholeStep(row))
+            continue;
         [s appendFormat:@"%@,%@,%d,%d,%lld\n", stamp(row.from / 1000, @"yyyy-MM-dd HH:mm:ss"),
                         stamp(row.to / 1000, @"yyyy-MM-dd HH:mm:ss"), row.used - 1, row.used, row.total];
     }
     return s;
+}
+
+NSString *intervalCSV(NSData *steps, Count now) {
+    NSMutableString *out = [@"day_kst,hour_kst,from_kst,until_kst,from_used_pct,to_used_pct,"
+                             "change_pp,total_tokens,tokens_per_1pct,initial,averaged,gap_over_30m,"
+                             "from_ms,until_ms\n" mutableCopy];
+    const QuotaStep *rows = steps.bytes;
+    NSRange closed = stepRange(steps, 0, now / 3600);
+    for (NSUInteger i = 0; i < closed.length; i++) {
+        @autoreleasepool {
+            QuotaStep s = rows[i];
+            Count end = s.to / 1000;
+            [out appendFormat:@"%@,%@,%@,%@,%d,%d,%d,%lld,%.10f,%d,%d,%d,%lld,%lld\n",
+                              stamp(end, @"yyyy-MM-dd"), stamp(end, @"HH:00"),
+                              stamp(s.from / 1000, @"yyyy-MM-dd HH:mm:ss"),
+                              stamp(end, @"yyyy-MM-dd HH:mm:ss"), s.used - s.points, s.used, s.points,
+                              s.total, (double)s.total / s.points, s.initial, s.points > 1, s.gap, s.from,
+                              s.to];
+        }
+    }
+    return out;
 }

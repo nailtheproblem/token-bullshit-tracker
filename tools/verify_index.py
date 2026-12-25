@@ -19,7 +19,12 @@ def match(row, key, expected):
     elif isinstance(expected, str):
         ok = expected == actual
     else:
-        ok = actual and abs(F(actual) - expected) <= F(1, 10**7)
+        # Large token counts divided by fractional quota changes can lose
+        # a few low bits in the native double-precision calculation.
+        tolerance = F(1, 10**7)
+        if key == "tokens_per_1pct":
+            tolerance = max(tolerance, abs(expected) * F(1, 10**12))
+        ok = actual and abs(F(actual) - expected) <= tolerance
     require(ok, f"{row['day_kst']} {key} is {actual!r}, expected {expected}")
 
 
@@ -47,7 +52,10 @@ def read_hours(records, meta):
         cache, output = int(r["matched_cached"]), int(r["matched_output"])
         require(raw > 0 and 0 <= cache <= tokens and 0 <= output <= tokens - cache,
                 "Inconsistent counters")
+        peak = F(r.get("prior_peak_pp", "0"))
+        require(0 <= peak <= 100, "Invalid previous quota peak")
         r.update(t=tokens, c=cache, o=output, p=last - first, day=day, dip=bool(mask & 8),
+                 measured_change=max(F(), last - max(first, peak)),
                  usable=tokens and r["model"] not in ("", "Unknown") and
                  0 < int(r["start_ms"]) < int(r["end_ms"]))
         days[day].append(r)
@@ -132,6 +140,16 @@ def verify(scores, records):
         dates = {h["day"] for h in prior}
         tokens = sum(h["t"] for h in chosen)
         raw = sum(int(h["raw_tokens"]) for h in work)
+        # The direct rate can use an account reading without a known model or history.
+        if "tokens_per_1pct" in row:
+            measured = [h for h in work if h["t"] and 0 < int(h["start_ms"]) < int(h["end_ms"])]
+            covered = sum(h["t"] for h in measured)
+            points = sum((h["measured_change"] for h in measured), F())
+            match(row, "measured_tokens", covered)
+            match(row, "measured_hours", len(measured))
+            match(row, "measured_pp", points if measured else None)
+            rate = raw / points if points and not int(meta[4]) else None
+            match(row, "tokens_per_1pct", rate)
         share = F(100 * tokens, raw)
         status = ("Incomplete source data" if int(meta[4]) else
                   "No aligned single-model hours" if not models else

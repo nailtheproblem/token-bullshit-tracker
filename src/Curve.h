@@ -22,3 +22,4 @@ double contrast(Band a, Band b);
 double uncachedContrast(Curve c);
 Range curveScenario(Curve c);
 NSString *stepCSV(NSData *steps);
+NSString *intervalCSV(NSData *steps, Count now);

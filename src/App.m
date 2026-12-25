@@ -7,7 +7,7 @@
 
 @interface Controller : NSObject <NSApplicationDelegate>
 @property NSWindow *window;
-@property Control *indexDaily, *indexHourly;
+@property Control *indexDaily, *indexHourly, *indexRate, *indexScore;
 @property Control *trendWeek, *trendMonth, *trendMetric, *trendSource, *trendModel;
 @property NSArray<Control *> *trendControls;
 @property NSOperationQueue *historyQueue;
@@ -179,7 +179,11 @@
 #endif
     BOOL trends = _view.mode == TrendsMode, scoring = _view.mode == IndexMode;
     _indexDaily.hidden = _indexHourly.hidden = !scoring;
+    _indexRate.hidden = _indexScore.hidden = !scoring;
     if (scoring) {
+        _indexRate.primary = _indexRate.state = !_view.scoreComparison;
+        _indexScore.primary = _indexScore.state = _view.scoreComparison;
+        _indexRate.needsDisplay = _indexScore.needsDisplay = YES;
         _indexDaily.primary = _indexDaily.state = !_view.scoreHourly;
         _indexHourly.primary = _indexHourly.state = _view.scoreHourly;
         _indexDaily.needsDisplay = _indexHourly.needsDisplay = YES;
@@ -306,7 +310,7 @@
         _next.toolTip = @"Next active day";
         _latest.toolTip = _view.scoreHourly ? @"Latest completed active hour" : @"Latest active day";
         _exportButton.enabled = _view.scores.days.count > 0;
-        _exportButton.toolTip = @"Export daily scores, hourly scores or hourly evidence";
+        _exportButton.toolTip = @"Export daily or hourly results, evidence or 1% intervals";
         _header.needsDisplay = _sidebar.needsDisplay = YES;
         return;
     }
@@ -346,6 +350,7 @@
         _view.cycleIndex = -1;
         _view.five = NO;
         _reports = nil;
+        _view.steps = nil;
         _view.stats = (ScanStats){0};
         _view.failed = NO;
         if (source == GeminiCLI || _view.mode == ModelsMode)
@@ -371,6 +376,12 @@
     [self layout];
     [_view scrollPoint:NSZeroPoint];
 }
+- (void)changeIndexMetric:(NSButton *)button {
+    _view.scoreComparison = button == _indexScore;
+    _view.scorePointer = NSZeroPoint;
+    [self layout];
+    [_view scrollPoint:NSZeroPoint];
+}
 - (void)changeIndexPeriod:(NSButton *)button {
     _view.scoreHourly = button == _indexHourly;
     _view.scorePointer = NSZeroPoint;
@@ -385,6 +396,7 @@
     _view.cycleIndex = -1;
     [_view scrollPoint:NSZeroPoint];
     _reports = nil;
+    _view.steps = nil;
     [self refresh];
     [self layout];
 }
@@ -550,7 +562,7 @@
     if (curve || trends || scoring) {
         NSMenu *menu = [NSMenu new];
         NSArray *options =
-            scoring  ? @[ @"Daily index", @"Hourly index", @"Hourly evidence" ]
+            scoring  ? @[ @"Daily index", @"Hourly index", @"Hourly evidence", @"1% intervals" ]
             : trends ? @[ @"Provider and model totals", @"Daily comparison", @"Hourly comparison" ]
                      : @[ @"Usage bands", @"Observed 1 pp intervals", @"Hourly evidence" ];
         for (NSString *name in options) {
@@ -558,7 +570,8 @@
                 [menu addItemWithTitle:name action:@selector(saveChoice:) keyEquivalent:@""];
             item.target = self;
             item.tag = menu.numberOfItems;
-            if (curve && item.tag == 2 && !_view.steps.length)
+            if ((curve && item.tag == 2 && !hasWholeSteps(_view.steps)) ||
+                (scoring && item.tag == 4 && ![self canExportIntervals]))
                 item.action = NULL;
         }
         [self showExportMenu:menu];
@@ -566,8 +579,12 @@
     }
     [self writeExport:1];
 }
+- (BOOL)canExportIntervals {
+    return _view.mode == IndexMode && !_model.length && !_view.failed &&
+           stepRange(_view.steps, 0, _view.now / 3600).length > 0;
+}
 - (void)saveChoice:(NSMenuItem *)item {
-    if (_exportButton.enabled && item.tag >= 1 && item.tag <= 3)
+    if (_exportButton.enabled && item.tag >= 1 && item.tag <= ([self canExportIntervals] ? 4 : 3))
         [self writeExport:item.tag];
 }
 - (void)writeExport:(NSInteger)choice {
@@ -577,8 +594,10 @@
     BOOL trends = _view.mode == TrendsMode, scoring = _view.mode == IndexMode;
     BOOL steps = curve && choice == 2, evidence = curve && choice == 3;
     TrendDetail detail = trends ? (TrendDetail)(choice - 1) : PeriodDetail;
-    ScoreExport format = scoring ? (ScoreExport)(choice - 1) : DailyScores;
-    NSString *contents = scoring    ? scoreCSV(_view.scores, format)
+    BOOL intervals = scoring && choice == 4;
+    ScoreExport format = scoring && !intervals ? (ScoreExport)(choice - 1) : DailyScores;
+    NSString *contents = intervals  ? intervalCSV(_view.steps, _view.now)
+                         : scoring  ? scoreCSV(_view.scores, format)
                          : trends   ? trendCSV(_view.trend.report, detail)
                          : evidence ? csv(_view.account, _view.five)
                          : steps    ? stepCSV(_view.steps)
@@ -599,7 +618,7 @@
         p.nameFieldStringValue =
             [NSString stringWithFormat:@"%@-%@-index%@.csv", providerName(_view.source),
                                        _view.five ? @"5h" : @"weekly",
-                                       @[ @"", @"-hourly", @"-evidence" ][format]];
+                                       @[ @"", @"-hourly", @"-evidence", @"-steps" ][choice - 1]];
     if (trends)
         p.nameFieldStringValue =
             [NSString stringWithFormat:@"usage-%@-%@-%@.csv", _view.trend.monthly ? @"month" : @"week",
@@ -745,6 +764,20 @@
                          action:@selector(showTrendMenu:)
                             tag:0];
     _trendControls = @[ _trendWeek, _trendMonth, _trendMetric, _trendSource, _trendModel ];
+    _indexRate = [self button:@"Tokens per 1%"
+                       symbol:nil
+                          tip:@"Total tokens per percentage point of measured quota usage"
+                         rect:NSMakeRect(351, 21, 126, 37)
+                         kind:FilterButton
+                       action:@selector(changeIndexMetric:)
+                          tag:0];
+    _indexScore = [self button:@"BS score"
+                        symbol:nil
+                           tip:@"Compare quota usage with similar past work"
+                          rect:NSMakeRect(482, 21, 83, 37)
+                          kind:FilterButton
+                        action:@selector(changeIndexMetric:)
+                           tag:1];
     _indexDaily = [self button:@"Daily"
                         symbol:nil
                            tip:@"Daily index"

@@ -66,12 +66,43 @@ static Reports *exampleScores(Count now) {
                       .flags = j == 3 && i % 4 == 3 ? Reversal : 0};
             if (j == 0 && reset)
                 r.boundary = start * 3600;
+            if (i == 19 && j == 6)
+                r.flags |= Gap;
             used += points;
             [all appendBytes:&r length:sizeof r];
             [(j < 4 ? modelA : modelB) appendBytes:&r length:sizeof r];
         }
     }
     return @{@"" : all, @"gpt-5.1-codex" : modelA, @"gpt-5-mini" : modelB};
+}
+
+static NSData *exampleSteps(NSData *all) {
+    NSMutableData *result = [NSMutableData data];
+    const Hour *rows = all.bytes;
+    for (NSUInteger i = 0; i < all.length / sizeof(Hour); i++) {
+        Hour h = rows[i];
+        int change = (int)(h.last - h.first);
+        Count remaining = h.total, at = h.startMS;
+        for (int j = 0; j < change;) {
+            int points = j == 0 && change >= 2 && i % 8 == 6 ? 2 : 1;
+            Count end = h.startMS + (j + points) * 3540000 / change;
+            Count tokens = j + points == change         ? remaining
+                           : change == 3 && points == 1 ? (j ? h.total * 5 / 12 : h.total / 4)
+                                                        : h.total * points / change;
+            QuotaStep s = {.from = at,
+                           .to = end,
+                           .total = tokens,
+                           .used = (int)h.first + j + points,
+                           .points = points,
+                           .initial = j == 0 && i % 8 == 0,
+                           .gap = (h.flags & Gap) && end - at > 1800000};
+            [result appendBytes:&s length:sizeof s];
+            remaining -= tokens;
+            at = end;
+            j += points;
+        }
+    }
+    return result;
 }
 
 // Exercise both export entry points without opening modal UI or writing files.
@@ -144,9 +175,10 @@ int main(void) {
         c.view.account = data;
         c.view.stats = (ScanStats){.weekly = {c.view.now, (end + 55) * 3600, used},
                                    .shortTerm = {c.view.now, (end + 4) * 3600, 23}};
-        for (int i = 0; i < 11; i++) {
-            c.view.mode = (ScreenMode[]){RateMode,  UsageMode,  UsageMode,  ModelsMode, ResetMode,
-                                         CurveMode, TrendsMode, TrendsMode, IndexMode, IndexMode, IndexMode}[i];
+        for (int i = 0; i < 13; i++) {
+            c.view.mode =
+                i >= 8 ? IndexMode : (ScreenMode[]){RateMode,  UsageMode, UsageMode,  ModelsMode,
+                                                    ResetMode, CurveMode, TrendsMode, TrendsMode}[i];
             c.view.source = i == 2 || i == 3 ? Claude : Codex;
             c.view.ratesOnly = i == 0;
             if (i == 3) {
@@ -193,7 +225,8 @@ int main(void) {
                     QuotaStep r = {.from = at,
                                    .to = at + 1799000,
                                    .total = (25 + j * 17 % 13 + (j >= 50 ? 4 : 0)) * 1000000LL,
-                                   .used = j + 1};
+                                   .used = j + 1,
+                                   .points = 1};
                     [steps appendBytes:&r length:sizeof r];
                 }
                 c.view.steps = steps;
@@ -217,6 +250,9 @@ int main(void) {
             }
             if (i == 8) {
                 c.reports = exampleScores(now);
+                c.view.steps = exampleSteps(c.reports[@""]);
+                NSCAssert(!c.view.scoreComparison, @"Default to tokens per 1%%");
+                [c changeIndexMetric:c.indexScore];
                 c.view.stats = (ScanStats){.weekly = {now, (end + 55) * 3600, 53},
                                            .shortTerm = {now, (end + 4) * 3600, 18}};
                 [c layout];
@@ -237,6 +273,30 @@ int main(void) {
                 [w setContentSize:NSMakeSize(Width + SidebarWidth, 829)];
                 frame = root.bounds;
             }
+            if (i == 11) {
+                [c changeIndexMetric:c.indexRate];
+                [c move:c.latest];
+                [c.view scoreClick:NSMakePoint(250, 338)];
+                NSCAssert(c.view.scoreOffset > 0, @"Select a day in the rate chart");
+                [c move:c.latest];
+                [w setContentSize:NSMakeSize(Width + SidebarWidth, 895)];
+                frame = root.bounds;
+            }
+            if (i == 12) {
+                [c changeIndexPeriod:c.indexHourly];
+                [c.view scoreClick:NSMakePoint(94 + 12.5 * 797 / 24, 338)];
+                Count hour = c.view.scores.days[0].start + 12;
+                NSCAssert(c.view.scoreHour == hour && stepRange(c.view.steps, hour, hour + 1).length == 3,
+                          @"Hour selects three individual intervals");
+                [c.view scoreClick:NSMakePoint(94 + 6.5 * 797 / 24, 338)];
+                NSCAssert(c.view.scoreHour == hour, @"Ignore empty slots");
+                [c changeIndexMetric:c.indexScore];
+                [c changeIndexMetric:c.indexRate];
+                NSCAssert(c.view.scoreHour == hour && !c.view.scoreComparison, @"Preserve selected hour");
+                [w setContentSize:NSMakeSize(Width + SidebarWidth,
+                                             c.view.scoreHeight - BodyTop + HeaderHeight)];
+                frame = root.bounds;
+            }
             [c layout];
             c.view.now = now;
             [c.view update];
@@ -247,7 +307,8 @@ int main(void) {
             NSString *path = @[
                 @"docs/dashboard.png", @"build/usage.png", @"build/claude.png", @"docs/models.png",
                 @"docs/resets.png", @"docs/curve.png", @"docs/trends.png", @"build/hourly-trend.png",
-                @"docs/index.png", @"docs/index-hourly.png", @"build/unrated.png"
+                @"docs/index.png", @"docs/index-hourly.png", @"build/unrated.png",
+                @"docs/tokens-per-percent.png", @"docs/percent-hourly.png"
             ][i];
             if (![[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path
                                                                                            atomically:YES])
@@ -255,6 +316,8 @@ int main(void) {
         }
         // Exercise native actions with the same synthetic reports, including
         // state transitions that cannot be verified by looking at one image.
+        [c changeIndexMetric:c.indexScore];
+        [c changeIndexPeriod:c.indexDaily];
         [c move:c.latest];
         NSCAssert(c.view.scoreOffset == 0 && c.view.scores.days.count == 20, @"Latest active day");
         NSCAssert(c.view.scores.days[0].status == ScoreReady, @"Rated day");
@@ -274,6 +337,12 @@ int main(void) {
                   @"Model selection retains the same hour");
         NSCAssert(c.model.length && c.view.scores.days[c.view.scoreOffset].start == selected.start,
                   @"Model selection changed the target date");
+        [c save:c.exportButton];
+        NSCAssert([c.options itemAtIndex:3].action == NULL, @"Intervals require all models");
+        [c changeIndexMetric:c.indexRate];
+        NSCAssert(![c.view.scores intervals:c.view.steps forPeriod:selected hourly:NO].length,
+                  @"Do not attribute account-wide intervals to one model");
+        [c changeIndexMetric:c.indexScore];
         [c.view scoreClick:NSMakePoint(110, 946)];
         NSCAssert(!c.model.length, @"Clear score model");
         [c changeIndexPeriod:c.indexDaily];
@@ -299,8 +368,8 @@ int main(void) {
                                                        action:@selector(save:)
                                                 keyEquivalent:@"s"];
         [c save:command];
-        NSCAssert(!c.choice && c.options.numberOfItems == 3, @"Cmd-S presents export choices");
-        for (NSInteger i = 0; i < 3; i++) {
+        NSCAssert(!c.choice && c.options.numberOfItems == 4, @"Cmd-S presents export choices");
+        for (NSInteger i = 0; i < 4; i++) {
             NSMenuItem *option = [c.options itemAtIndex:i];
             [NSApp sendAction:option.action to:option.target from:option];
             NSCAssert(c.choice == i + 1, @"Export menu routing");
@@ -309,11 +378,13 @@ int main(void) {
         [c save:c.exportButton];
         NSCAssert([[c.options itemAtIndex:1].title isEqual:@"Hourly index"], @"Toolbar hourly export");
         [c saveChoice:command];
-        NSCAssert(c.choice == 3, @"Ignore an invalid format tag");
+        NSCAssert(c.choice == 4, @"Ignore an invalid format tag");
         c.view.mode = TrendsMode;
         [c layout];
-        NSCAssert(!c.trendMonth.hidden && c.windowPicker.hidden && c.picker.hidden && c.indexHourly.hidden &&
-                  c.indexDaily.hidden, @"Trend controls");
+        NSCAssert(!c.trendMonth.hidden && c.windowPicker.hidden && c.picker.hidden &&
+                      c.indexHourly.hidden && c.indexDaily.hidden && c.indexRate.hidden &&
+                      c.indexScore.hidden,
+                  @"Trend controls");
         [c save:command];
         NSCAssert([[c.options itemAtIndex:1].title isEqual:@"Daily comparison"], @"Cmd-S in Trends");
         [c.view trendClick:NSMakePoint(67, 230)];

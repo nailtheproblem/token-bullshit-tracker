@@ -34,6 +34,10 @@ static int report(BOOL watch) {
             fprintf(stderr, "Model unavailable. Use --models to list recorded models.\n");
             return 2;
         }
+        if (indexReport && steps) {
+            printf("%s", intervalCSV(stats.errors ? nil : points, time(NULL)).UTF8String);
+            return stats.errors ? 1 : 0;
+        }
         if (indexReport || indexEvidence) {
             ScoreHistory *history =
                 scoreHistory(reports, source, five, model, time(NULL), stats.errors > 0);
@@ -159,7 +163,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         umask(0077);
         if (argc == 2 && !strcmp(argv[1], "--version")) {
-            puts("Token BS Tracker 1.8.0 (build 10)");
+            puts("Token BS Tracker 1.9.0 (build 11)");
             return 0;
         }
         if (argc == 2 && !strcmp(argv[1], "--sync-announcements"))
@@ -237,6 +241,7 @@ int main(int argc, char **argv) {
                      "--model NAME] [--csv | --watch]\n"
                      "       tbt [--codex | --claude | --gemini] [--5h] [--model NAME]\n"
                      "           --index [--daily | --hourly] | --index-evidence\n"
+                     "       tbt --index --steps [--codex | --claude | --gemini] [--5h]\n"
                      "       tbt --week | --month [--period YYYY-MM-DD] [--daily | --hourly]\n"
                      "           [--codex | --claude | --gemini | --gemini-cli] [--model NAME]\n"
                      "           [--metric total|uncached|input|cache|output]\n"
@@ -248,8 +253,9 @@ int main(int argc, char **argv) {
             }
         }
         if ((indexReport || indexEvidence) &&
-            ((indexReport && indexEvidence) || watch || t3 || week || month || resets || curve || steps ||
-             listModels || source == GeminiCLI))
+            ((indexReport && indexEvidence) || watch || t3 || week || month || resets || curve ||
+             (steps && (indexEvidence || daily || hourly || model.length)) || listModels ||
+             source == GeminiCLI))
             return 2;
         if (sources > 1)
             return 2;

@@ -6,12 +6,16 @@
 @property NSRange targetRange, referenceRange;
 @end
 @implementation ScorePeriod
+- (double)tokensPerPercent {
+    return self.status == SourceFailure || _measured.points <= 0 ? NAN : _raw / _measured.points;
+}
 @end
 
 @interface ScoreRecord : NSObject
 @property NSData *data;
 @property NSUInteger index;
 @property BOOL interruptedByReset;
+@property double priorPeak;
 @property (readonly) Hour row;
 @property NSString *model;
 @end
@@ -187,11 +191,30 @@ static NSArray<ScoreRecord *> *recordsFor(Reports *reports, NSString *filter, Co
     NSMutableArray *records = [NSMutableArray array];
     NSData *data = reports[filter ?: @""];
     const Hour *rows = data.bytes;
+    // Walk account hours once, including hours hidden by a model filter.
+    // A stale drop across an hour or midnight must not charge a recovery twice.
+    NSData *account = reports[@""];
+    const Hour *all = account.bytes;
+    NSUInteger next = 0;
+    Count deadline = 0;
+    double peak = 0;
     for (NSUInteger i = 0; i < data.length / sizeof(Hour); i++) {
         Hour h = rows[i];
         if (h.hour >= now / 3600 || h.total <= 0)
             continue;
+        while (next < account.length / sizeof(Hour) && all[next].hour < h.hour) {
+            Hour prior = all[next++];
+            if (!prior.reset)
+                continue;
+            if (prior.boundary || llabs(prior.reset - deadline) > 90 || prior.endMS / 1000 >= deadline)
+                peak = 0;
+            deadline = prior.reset;
+            if (matched(prior) && prior.last > prior.first && ![split containsIndex:prior.hour])
+                peak = MAX(peak, prior.last);
+        }
         ScoreRecord *r = [ScoreRecord new];
+        if (h.reset && !h.boundary && llabs(h.reset - deadline) <= 90 && h.endMS / 1000 < deadline)
+            r.priorPeak = peak;
         r.model = filter.length ? filter : (owners[@(h.hour)] ?: @"");
         r.data = data;
         r.index = i;
@@ -214,15 +237,26 @@ static ScorePeriod *evaluate(ScoreHistory *history, NSRange rows, NSRange refere
     d.score = d.low = d.high = d.omitLow = d.omitHigh = d.noDips = d.noCache = NAN;
     NSMutableDictionary<NSString *, NSMutableArray<ScoreRecord *> *> *work =
         [NSMutableDictionary dictionary];
+    Pool measured = {0};
     for (NSUInteger i = rows.location; i < NSMaxRange(rows); i++) {
         ScoreRecord *r = records[i];
-        d.raw += r.row.total;
+        Hour h = r.row;
+        d.raw += h.total;
+        // Include flat readings in the daily pool and use the account's
+        // all-model record once, even if no single model owns this hour.
+        Count paired = matched(h);
+        if (paired && h.startMS > 0 && h.endMS > h.startMS) {
+            measured.hours++;
+            measured.tokens += paired;
+            measured.points += MAX(0., h.last - MAX(h.first, r.priorPeak));
+        }
         if (!eligible(r))
             continue;
         if (!work[r.model])
             work[r.model] = [NSMutableArray array];
         [work[r.model] addObject:r];
     }
+    d.measured = measured;
     NSMutableArray *matches = [NSMutableArray array];
     double actualLow = 0, actualHigh = 0, expectedLow = 0, expectedHigh = 0;
     double cleanActual = 0, cleanExpected = 0, uncachedExpected = 0;
@@ -309,6 +343,12 @@ static ScorePeriod *evaluate(ScoreHistory *history, NSRange rows, NSRange refere
     NSUInteger _cachedDay;
     NSArray<ScorePeriod *> *_hours;
 }
+- (NSRange)intervals:(NSData *)steps forPeriod:(ScorePeriod *)period hourly:(BOOL)hourly {
+    if (_failed || _model.length || !period)
+        return NSMakeRange(0, 0);
+    Count end = MIN(_now / 3600, period.start + (hourly ? 1 : 24));
+    return stepRange(steps, period.start, end);
+}
 - (NSArray<ScorePeriod *> *)hoursForDay:(NSUInteger)index {
     if (index >= _days.count)
         return @[];
@@ -384,16 +424,16 @@ NSString *scoreCSV(ScoreHistory *history, ScoreExport format) {
     if (format == HourlyEvidence) {
         [s appendString:
                 @"day_kst,hour_utc,model,raw_tokens,unpaired,matched_tokens,matched_cached,matched_output,"
-                 "first_pp,last_pp,start_ms,end_ms,flags_mask\n"];
+                 "first_pp,last_pp,start_ms,end_ms,flags_mask,prior_peak_pp\n"];
         for (ScoreRecord *r in history.records) {
             @autoreleasepool {
                 Hour h = r.row;
                 Count tokens = matched(h);
-                [s appendFormat:@"%@,%@,%lld,%@,%lld,%lld,%lld,%lld,%lld,%.17g,%.17g,%lld,%lld,%d\n",
+                [s appendFormat:@"%@,%@,%lld,%@,%lld,%lld,%lld,%lld,%lld,%.17g,%.17g,%lld,%lld,%d,%.17g\n",
                                 prefix, stamp(h.hour * 3600, @"yyyy-MM-dd"), h.hour, csvQuoted(r.model),
                                 h.total, h.unpaired, tokens, tokens ? h.cached - h.unpairedCached : 0,
                                 tokens ? h.output - h.unpairedOutput : 0, h.first, h.last, h.startMS,
-                                h.endMS, h.flags];
+                                h.endMS, h.flags, r.priorPeak];
             }
         }
         return s;
@@ -403,7 +443,8 @@ NSString *scoreCSV(ScoreHistory *history, ScoreExport format) {
     [s appendString:@"to_date,score,level,status,raw_tokens,scored_tokens,coverage_percent,"
                      "active_hours,scored_hours,dip_hours,models,reference_hours,reference_days,"
                      "observed_pp,expected_pp,relative_drain_percent,rounding_low,rounding_high,"
-                     "omit_day_low,omit_day_high,no_dips_score,no_cache_score,resets,rounding_status\n"];
+                     "omit_day_low,omit_day_high,no_dips_score,no_cache_score,resets,rounding_status,"
+                     "tokens_per_1pct,measured_pp,measured_tokens,measured_hours\n"];
     for (NSUInteger i = 0; i < history.days.count; i++) {
         @autoreleasepool {
             NSArray *periods = hourly ? [history hoursForDay:i] : @[ history.days[i] ];
@@ -412,16 +453,22 @@ NSString *scoreCSV(ScoreHistory *history, ScoreExport format) {
                 if (hourly)
                     period = [NSString stringWithFormat:@"%@,%02lld:00,%lld", period,
                                                         (d.start + 9) % 24, d.start];
-                [s appendFormat:
-                        @"%@,%@,%d,%@,%@,%@,%lld,%lld,%@,%d,%d,%d,%d,%d,%d,%@,%@,%@,%@,%@,%@,%@,%@,%@,%d,%@\n",
-                        prefix, period, d.partial, scoreValue(d.score),
-                        isfinite(d.score) ? @(severity(d.score) + 1) : @"", scoreReason(d.status), d.raw, d.tokens,
-                        scoreValue(d.coverage), d.active, d.hours, d.dips, d.supportedModels, d.referenceHours,
-                        d.referenceDays, d.tokens ? scoreValue(d.actual) : @"",
-                        d.tokens ? scoreValue(d.expected) : @"",
-                        d.status == ScoreReady ? scoreValue(100 * (d.actual / d.expected - 1)) : @"",
-                        scoreValue(d.low), scoreValue(d.high), scoreValue(d.omitLow), scoreValue(d.omitHigh),
-                        scoreValue(d.noDips), scoreValue(d.noCache), d.resets, roundingStatus(d)];
+                [s appendFormat:@"%@,%@,%d,%@,%@,%@,%lld,%lld,%@,%d,%d,%d,%d,%d,%d,%@,%@,%@,%@,%@,%@,%@,%@,"
+                                @"%@,%d,%@,",
+                                prefix, period, d.partial, scoreValue(d.score),
+                                isfinite(d.score) ? @(severity(d.score) + 1) : @"", scoreReason(d.status),
+                                d.raw, d.tokens, scoreValue(d.coverage), d.active, d.hours, d.dips,
+                                d.supportedModels, d.referenceHours, d.referenceDays,
+                                d.tokens ? scoreValue(d.actual) : @"",
+                                d.tokens ? scoreValue(d.expected) : @"",
+                                d.status == ScoreReady ? scoreValue(100 * (d.actual / d.expected - 1))
+                                                       : @"",
+                                scoreValue(d.low), scoreValue(d.high), scoreValue(d.omitLow),
+                                scoreValue(d.omitHigh), scoreValue(d.noDips), scoreValue(d.noCache),
+                                d.resets, roundingStatus(d)];
+                [s appendFormat:@"%@,%@,%lld,%d\n", scoreValue(d.tokensPerPercent),
+                                d.measured.hours ? scoreValue(d.measured.points) : @"", d.measured.tokens,
+                                d.measured.hours];
             }
         }
     }

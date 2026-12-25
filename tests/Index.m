@@ -27,6 +27,54 @@ static NSMutableData *fixture(double cost) {
 static ScorePeriod *score(NSData *data) {
     return scoreHistory(@{@"" : data, @"A" : data}, Codex, NO, @"", (today + 24) * 3600, NO).days[0];
 }
+static void tokensPerPercent(void) {
+    Hour samples[] = {row(today, 1, 10000000), row(today + 1, 3, 90000000), row(today + 2, 0, 20000000),
+                      row(today + 3, 7, 12000000)};
+    NSData *data = [NSData dataWithBytes:samples length:sizeof samples];
+    Reports *account = @{@"" : data}; // No historical peers or model metadata.
+    Count cutoff = (today + 3) * 3600;
+    ScoreHistory *history = scoreHistory(account, Codex, NO, @"", cutoff, NO);
+    ScorePeriod *day = history.days.firstObject;
+    assert(day.partial && day.active == 3 && day.raw == 120000000 && isnan(day.score));
+    assert(day.measured.tokens == day.raw && day.measured.hours == 3 && day.measured.points == 4);
+    assert(day.tokensPerPercent == 30000000);
+    NSArray<ScorePeriod *> *hours = [history hoursForDay:0];
+    assert(hours.count == 3 && isnan(hours[0].tokensPerPercent));
+    assert(hours[1].tokensPerPercent == 30000000 && hours[2].tokensPerPercent == 10000000);
+    assert(isnan(scoreHistory(account, Codex, NO, @"", cutoff, YES).days[0].tokensPerPercent));
+
+    Hour partial = row(today, 2, 12000000);
+    partial.unpaired = 2000000;
+    partial.flags = Partial;
+    day = score([NSData dataWithBytes:&partial length:sizeof partial]);
+    assert(day.tokensPerPercent == 6000000 && day.measured.tokens == 10000000);
+    partial.last = 1.25;
+    assert(score([NSData dataWithBytes:&partial length:sizeof partial]).tokensPerPercent == 48000000);
+    int excluded[] = {Gap, Single, Conflict, Deadline, Reset, Mixed, InvalidTokens};
+    for (NSUInteger i = 0; i < sizeof excluded / sizeof *excluded; i++) {
+        partial.flags = excluded[i];
+        day = score([NSData dataWithBytes:&partial length:sizeof partial]);
+        assert(isnan(day.tokensPerPercent) && !day.measured.hours && day.raw == 12000000);
+    }
+    Count at = today * 3600000;
+    QuotaStep list[] = {{.to = at - 1, .points = 1, .initial = YES},
+                        {.to = at, .points = 2},
+                        {.to = at + 3599999, .points = 1},
+                        {.to = at + 3600000, .points = 1, .gap = YES},
+                        {.to = at + 86400000, .points = 1}};
+    NSData *steps = [NSData dataWithBytes:list length:sizeof list];
+    assert(!wholeStep(list[0]) && !wholeStep(list[1]) && wholeStep(list[2]));
+    assert(!wholeStep(list[3]) && !hasWholeSteps([NSData dataWithBytes:&list[3] length:sizeof list[3]]));
+    assert(hasWholeSteps(steps) && !hasWholeSteps(nil));
+    assert(NSEqualRanges(stepRange(steps, today, today + 1), NSMakeRange(1, 2)));
+    assert(NSEqualRanges(stepRange(steps, today, today + 24), NSMakeRange(1, 3)));
+    assert(!stepRange(steps, today + 2, today + 3).length && !stepRange(nil, 0, today).length);
+    ScoreHistory *early = scoreHistory(account, Codex, NO, @"", (today + 1) * 3600 + 1, NO);
+    assert([early intervals:steps forPeriod:early.days[0] hourly:NO].length == 2);
+    assert([history intervals:steps forPeriod:history.days[0] hourly:NO].length == 3);
+    assert([history intervals:steps forPeriod:hours[1] hourly:YES].length == 1);
+    assert(![history intervals:steps forPeriod:nil hourly:NO].length);
+}
 static void bands(void) {
     assert(severity(NAN) == -1 && severity(0) == 0 && severity(100) == 4);
     assert(excessShare(0, 5) == 0 && excessShare(10, 5) == 50 && excessShare(40, 10) == 75);
@@ -226,6 +274,7 @@ static void hourlyScoring(void) {
 int main(void) {
     @autoreleasepool {
         bands();
+        tokensPerPercent();
         pooling();
         safeguards();
         liveUpdates();

@@ -32,7 +32,7 @@
 
 이 앱은 임시 서명(ad hoc)으로 배포하며 Apple 공증을 받지 않았습니다. 처음 실행할 때 macOS가 개발자를 확인할 수 없다고 알리면 출처와 [체크섬](docs/guide.md#verify-the-download)을 확인하세요. 신뢰하는 파일에 한해 [Apple 안내](https://support.apple.com/ko-kr/102445)에 따라 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택할 수 있습니다.
 
-사이드바에서 서비스를 고른 뒤 **Tokens / 1 pp**를 엽니다. 기록이 있으면 **Weekly**와 **5 hours** 중에서 한도를 고를 수 있습니다. 그래프가 비어 있다면 **Rates only**를 끄고 [Sample 열](docs/guide.md#interpret-the-readings)을 확인하세요.
+사이드바에서 서비스를 고른 뒤 **Bullshit Index → Tokens per 1%**를 엽니다. 날짜를 고르고 **Hourly**로 전환하면 시간대별로 볼 수 있습니다. 진행 중인 시간과 한도 기록 사이에서 처리한 토큰만 보려면 **Tokens / 1 pp**의 [Sample 열](docs/guide.md#interpret-the-readings)을 확인하세요.
 
 <details>
 <summary><strong>소스에서 직접 빌드하기</strong></summary>
@@ -60,17 +60,25 @@ open "$HOME/Applications/Token BS Tracker.app"
 
 **1–6**으로 시간별 사용량, 모델, Bullshit Index, 리셋 기록, 사용 추세, T3 요약을 엽니다. **Tab**으로 서비스를 바꾸고 **?**로 단축키를 확인하세요. **q**로 종료합니다. 대시보드는 네트워크 연결 없이 저장된 한도 기록을 읽고 화면에서 바뀐 행만 다시 그립니다.
 
-텍스트 감시는 `tbt --watch`, CSV 출력은 `tbt`를 사용하세요. `tbt --version`으로 **1.8.0 (빌드 10)**인지 확인하세요. `tbt`를 별도로 설치했다면 앱과 함께 업데이트하세요.
+텍스트 감시는 `tbt --watch`, CSV 출력은 `tbt`를 사용하세요. `tbt --version`으로 **1.9.0 (빌드 11)**인지 확인하세요. `tbt`를 별도로 설치했다면 앱과 함께 업데이트하세요.
 
 [전체 명령어](docs/guide.md#terminal) · [성능 측정](docs/benchmarks.md) · [설치 없이 빌드하기](docs/guide.md#build-from-source) · [삭제하기](docs/guide.md#uninstall)
 
 ## Bullshit Index
 
+**Tokens per 1%**는 선택한 날짜나 시간의 전체 토큰 수를 확인된 한도 차감량으로 나눕니다. 아래 예시에서는 한 시간에 토큰 1,200만 개를 처리하면서 한도를 3%p 썼습니다. 1%p당 평균은 400만 개이고, 구간별로 보면 **300만 개, 500만 개, 400만 개**입니다.
+
+![예시 데이터로 본 한도 사용률 8%에서 11%까지의 세 구간](docs/percent-hourly.png)
+
+**All models**에서 한도 사용률이 기록된 두 시점 사이의 로컬 토큰 수를 확인할 수 있습니다. **First**는 시작 부분이 빠졌을 수 있는 구간, **Gap**은 한도 기록이 30분 넘게 비었던 구간입니다. 38%에서 40%로 한 번에 뛰면 합계와 평균만 표시합니다. 한도 기록이 일부만 남으면 기간 평균이 높게 나올 수 있습니다. 서비스가 실제로 한도를 차감한 시점까지는 로그로 알 수 없습니다.
+
+터미널에서는 `tbt --tui`를 실행한 뒤 **3**으로 지수를 엽니다. **d**로 날짜와 시간을 전환하고 **s**로 구간별 수치, **b**로 비교 점수를 확인합니다. CSV 명령은 각각 `tbt --index`, `tbt --index --hourly`, `tbt --index --steps`입니다.
+
+### BS score
+
 평소라면 한도가 **6%p** 정도 닳을 작업에 오늘은 **12%p**가 들었다고 해 보죠. 평소보다 더 쓴 6%p가 오늘 차감량의 절반이니 바늘은 **50점**을 가리킵니다. 평소의 두 배가 닳았다는 뜻입니다. 이걸 속였을 확률이 50%라고 읽으면 산수가 좀 억울하겠죠.
 
 같은 서비스와 한도, 같은 모델을 쓴 지난 28일 기록에서 캐시와 출력 비중이 비슷한 시간을 찾습니다. 계기판 옆에는 실제 차감량과 예상 차감량을 함께 표시합니다. 비교할 기록이 부족하면 **Unrated**로 남겨 둡니다. **0점**은 표본이 충분했고 실제 차감량이 예상 범위를 넘지 않았다는 뜻입니다.
-
-Bullshit Index에서 **Hourly**를 선택하면 하루를 한 시간씩 나눠 볼 수 있습니다. 막대를 누르면 해당 시간의 실제 차감량과 예상 차감량이 표시됩니다. 터미널에서는 `tbt --tui` 실행 후 **3**과 **d**를 차례로 누르세요. CSV로 내보내려면 `tbt --index --hourly`를 실행하세요.
 
 [계기판 읽는 법](docs/guide.md#bullshit-index) · [산식과 표본 기준](docs/measurement.md#bullshit-index) · [독립 검증 코드](tools/verify_index.py)
 

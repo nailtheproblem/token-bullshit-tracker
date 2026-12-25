@@ -38,6 +38,9 @@ typedef struct {
 
 @interface ScorePeriod : NSObject
 @property Count start, raw; // UTC hour at the start of this KST day or clock hour, and raw tokens.
+// Direct quota observations do not depend on historical model comparisons.
+@property Pool measured;
+@property (readonly) double tokensPerPercent;
 @property uint32_t resetMask; // Bits 0...23 mark closed reset hours in the KST day.
 @property BOOL partial;
 @property ScoreStatus status;
@@ -57,6 +60,8 @@ typedef struct {
 @property Reports *inputs; // Shared immutable scan results, never a second copy of each hour.
 // Compute only the selected day, newest completed active hour first.
 - (NSArray<ScorePeriod *> *)hoursForDay:(NSUInteger)index;
+// The same closed-hour cutoff applies to the period totals and the detail list.
+- (NSRange)intervals:(NSData *)steps forPeriod:(ScorePeriod *)period hourly:(BOOL)hourly;
 @end
 
 double excessShare(double actual, double expected);

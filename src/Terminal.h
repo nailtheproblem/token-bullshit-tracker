@@ -19,6 +19,9 @@ typedef NS_ENUM(int, LineTone) { Plain, Title, Header, Selected, Hint, Warning }
 @property (nonatomic) int offset, selected, pageSize, count;
 @property (nonatomic) TrendMetric metric;
 @property (nonatomic) Reports *reports;
+@property (nonatomic) NSData *steps;
+@property (nonatomic) BOOL showSteps, compareScores;
+@property (nonatomic) int stepOffset;
 @property (nonatomic) ScanStats stats;
 @property (nonatomic) History *history;
 @property (nonatomic) NSDictionary *summary;

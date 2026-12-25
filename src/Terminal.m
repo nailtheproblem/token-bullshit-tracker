@@ -93,7 +93,8 @@ static void load(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             ScanStats stats = {0};
-            Reports *reports = target == Live ? scanLocal(provider, five, &stats) : nil;
+            NSData *steps = nil;
+            Reports *reports = target == Live ? scanLocal(provider, five, &stats, &steps) : nil;
             History *history = target == Calendar ? readHistory(
                                                         provider,
                                                         ^BOOL {
@@ -110,6 +111,7 @@ static void load(void) {
                     if (!task.cancelled) {
                         if (target == Live) {
                             view.reports = reports;
+                            view.steps = steps;
                             view.stats = stats;
                         } else if (target == Calendar)
                             view.history = history;
@@ -131,6 +133,7 @@ static void invalidate(void) {
 }
 static void changePage(TerminalPage page) {
     DataKind old = kind();
+    view.showSteps = NO;
     view.page = page;
     view.selected = 0;
     view.offset = 0;
@@ -143,6 +146,7 @@ static void changePage(TerminalPage page) {
 }
 static void provider(int direction) {
     [job cancel];
+    view.showSteps = NO;
     view.provider = (view.provider + SourceCount + direction) % SourceCount;
     if (view.provider == GeminiCLI)
         view.five = NO;
@@ -178,6 +182,46 @@ static void key(int ch) {
     if (ch >= '1' && ch <= '6') {
         changePage(ch - '1');
         return;
+    }
+    if (view.page == IndexPage && view.provider != GeminiCLI) {
+        if (ch == 's' || (view.showSteps && (ch == '\r' || ch == 27))) {
+            view.showSteps = !view.showSteps;
+            view.stepOffset = 0;
+            return;
+        }
+        if (ch == 'b') {
+            view.showSteps = NO;
+            view.compareScores = !view.compareScores;
+            return;
+        }
+        if (view.showSteps) {
+            switch (ch) {
+            case 'g':
+                view.stepOffset = 0;
+                return;
+            case 'G':
+                view.stepOffset = INT_MAX / 2;
+                return;
+            case 'j':
+                view.stepOffset++;
+                return;
+            case 'k':
+                view.stepOffset = MAX(0, view.stepOffset - 1);
+                return;
+            case 'h':
+                view.stepOffset += view.pageSize;
+                return;
+            case 'l':
+                view.stepOffset = MAX(0, view.stepOffset - view.pageSize);
+                return;
+            case 'd':
+            case 'm':
+            case 'M':
+            case 'w':
+                view.showSteps = NO;
+                break;
+            }
+        }
     }
     switch (ch) {
     case '\t':

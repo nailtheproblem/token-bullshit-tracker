@@ -262,6 +262,8 @@ class ScanTest(unittest.TestCase):
         self.assertEqual((today["level"], today["status"], today["scored_hours"]), ("3", "Measured", "4"))
         self.assertEqual([float(today[k]) for k in ("score", "expected_pp", "observed_pp")], [50, 4, 8])
         self.assertEqual(today["rounding_status"], "Inconclusive")
+        self.assertEqual([float(today[k]) for k in ("tokens_per_1pct", "measured_pp",
+                                                    "measured_tokens", "measured_hours")], [150, 8, 800, 4])
         self.assertTrue(all(r["score"] == r["rounding_status"] == "" for r in result[1:]))
         self.assertEqual(self.rows("--index", "--model", "alpha")[0]["score"], today["score"])
         hours = self.rows("--index-evidence")
@@ -277,6 +279,8 @@ class ScanTest(unittest.TestCase):
         command = [sys.executable, verify, index, evidence]
         subprocess.run(command, capture_output=True, check=True)
         reference = index.read_text()
+        index.write_text(reference.replace(",150.0000000000,8.", ",151.0000000000,8.", 1))
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
         index.write_text(reference.replace("Inconclusive", "Level holds", 1))
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
         index.write_text(reference.replace(",50.0000000000,3,", ",51.0000000000,3,", 1))
@@ -355,6 +359,8 @@ class ScanTest(unittest.TestCase):
                     {"type": "turn_context", "payload": {"model": "B"}}, sample("01:04", 3, 300))
         row, = self.rows("--index")
         self.assertEqual((row["status"], row["score"]), ("No aligned single-model hours", ""))
+        self.assertEqual((float(row["tokens_per_1pct"]), row["measured_tokens"]), (150, "200"))
+        self.assertEqual(self.rows("--index", "--model", "A")[0]["tokens_per_1pct"], "")
         self.assertEqual(self.rows("--index-evidence")[0]["model"], "")
         self.assertEqual(self.rows("--index", "--hourly")[0]["status"], "No aligned single-model hours")
         for opts in (("--hourly", "--daily"), ("--hourly", "--period", "2026-01-01"),
@@ -628,6 +634,13 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(self.rows()[0]["change_pp"], "1")
         self.assertEqual(self.rows("--5h")[0]["change_pp"], "4")
         self.assertEqual(self.rows("--5h")[0]["five_hour_end"], "17")
+        weekly, = self.rows("--index", "--steps")
+        short, = self.rows("--index", "--steps", "--5h")
+        self.assertEqual((weekly["change_pp"], float(weekly["tokens_per_1pct"])), ("1", 100))
+        self.assertEqual((short["change_pp"], short["averaged"], float(short["tokens_per_1pct"])),
+                         ("4", "1", 25))
+        self.assertEqual(float(self.rows("--index", "--hourly")[0]["tokens_per_1pct"]), 200)
+        self.assertEqual(float(self.rows("--index", "--hourly", "--5h")[0]["tokens_per_1pct"]), 50)
 
     def test_claude_t3_windows_and_attribution(self):
         from datetime import datetime, timezone, timedelta
@@ -730,6 +743,96 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([r["pp_per_million"] for r in rows[:2]], ["10000.000000", "20000.000000"])
         self.assertEqual(rows[0]["excluded_crossings"], "1")
         self.assertEqual(rows[2]["pp_per_million"], "")
+
+    def test_index_intervals_and_period_average(self):
+        self.append(sample("01:01", 38, 2000000, 2000000), sample("01:12", 39, 5000000, 3000000),
+                    sample("01:20", 39, 7000000, 2000000), sample("01:29", 40, 12000000, 5000000))
+        day, = self.rows("--index")
+        hour, = self.rows("--index", "--hourly")
+        for result in (day, hour):
+            self.assertEqual(int(result["raw_tokens"]), 12000000)
+            self.assertEqual(int(result["measured_tokens"]), 10000000)
+            self.assertEqual(float(result["measured_pp"]), 2)
+            self.assertEqual(float(result["tokens_per_1pct"]), 6000000)
+            self.assertEqual(result["score"], "")
+        first, second = self.rows("--index", "--steps")
+        self.assertEqual((first["initial"], first["total_tokens"], first["from_used_pct"],
+                          first["to_used_pct"], first["averaged"]), ("1", "3000000", "38", "39", "0"))
+        self.assertEqual((second["initial"], second["total_tokens"], second["from_used_pct"],
+                          second["to_used_pct"], second["averaged"]), ("0", "7000000", "39", "40", "0"))
+        self.assertEqual([float(r["tokens_per_1pct"]) for r in (first, second)], [3000000, 7000000])
+        self.assertEqual(len(self.rows("--steps")), 1)
+        for opts in (("--index-evidence",), ("--index", "--daily"), ("--index", "--hourly"),
+                     ("--index", "--model", "Unknown")):
+            self.assertEqual(subprocess.run([CLI, "--steps", *opts], env=self.env,
+                                            capture_output=True).returncode, 2)
+
+    def test_index_intervals_crossing_midnight_gap_reset_and_fractional_readings(self):
+        self.append(sample("14:50", 38, 100), sample("14:59", 39, 200),
+                    sample("15:00", 41, 900, 700), sample("15:07", 41.5, 1100, 200),
+                    sample("15:08", 42, 1500, 400), sample("15:39", 46, 1600),
+                    sample("15:43", 47, 1700), sample("15:44", 0, 1800, reset=1800604800),
+                    sample("15:52", 1, 1900, reset=1800604800))
+        rows = self.rows("--index", "--steps")
+        self.assertEqual([r["change_pp"] for r in rows], ["1", "2", "1", "4", "1", "1"])
+        self.assertEqual([r["initial"] for r in rows], ["1", "0", "0", "0", "1", "1"])
+        self.assertEqual([r["gap_over_30m"] for r in rows], ["0", "0", "0", "1", "0", "0"])
+        self.assertEqual([r["total_tokens"] for r in rows], ["100", "700", "600", "100", "100", "100"])
+        jump = rows[1]
+        self.assertEqual((jump["day_kst"], jump["hour_kst"], jump["averaged"],
+                          float(jump["tokens_per_1pct"])), ("2026-01-02", "00:00", "1", 350))
+        self.assertEqual(jump["from_kst"], "2026-01-01 23:59:00")
+        self.assertFalse(any(int(r["to_used_pct"]) in (40, 43, 44, 45) for r in rows))
+
+    def test_gaps_keep_original_threshold_and_exclude_unobserved_points(self):
+        self.append(sample("00:55", 43, 100), sample("01:00", 44, 200),
+                    sample("01:30", 44, 300), sample("02:01", 43, 400),
+                    sample("02:02", 44, 500, reset=1800000013),
+                    sample("02:03", 46, 700, 200), sample("02:33", 47, 800))
+        first, jump, last = self.rows("--index", "--steps")
+        self.assertEqual((jump["from_used_pct"], jump["to_used_pct"], jump["total_tokens"],
+                          jump["gap_over_30m"], jump["averaged"]), ("44", "46", "500", "1", "1"))
+        self.assertEqual(float(jump["tokens_per_1pct"]), 250)
+        self.assertEqual(first["until_ms"], jump["from_ms"])
+        self.assertEqual(jump["until_ms"], last["from_ms"])
+        self.assertEqual(int(jump["until_ms"]) - int(jump["from_ms"]), 63 * 60000)
+        self.assertEqual(last["gap_over_30m"], "0")
+        self.assertEqual([r["from_used_pct"] for r in self.rows("--steps")], ["46"])
+
+    def test_step_boundaries_within_a_second_and_expired_reset_jitter(self):
+        a = sample("01:00", 5, 100, reset=1767229260)
+        b = sample("01:00", 6, 200, reset=1767229260)
+        b["timestamp"] = "2026-01-01T01:00:00.124Z"
+        self.append(a, b, sample("01:01", 7, 300, reset=1767229273),
+                    sample("01:02", 8, 400, reset=1800000000))
+        only, = self.rows("--index", "--steps")
+        self.assertEqual(int(only["until_ms"]) - int(only["from_ms"]), 1)
+        self.assertEqual(only["to_used_pct"], "6")
+        self.assertEqual(self.rows("--index")[0]["tokens_per_1pct"], "")
+
+    def test_recovery_after_a_stale_hour_is_not_charged_twice(self):
+        self.append({"type": "turn_context", "payload": {"model": "alpha"}},
+                    sample("13:40", 39, 100), sample("13:58", 40, 200),
+                    sample("14:19", 39, 300), sample("14:46", 39, 400),
+                    {"type": "turn_context", "payload": {"model": "beta"}},
+                    sample("15:01", 40, 500), sample("15:16", 41, 600, reset=1800000013))
+        for args in ((), ("--model", "beta")):
+            h = self.rows("--index", "--hourly", *args)[0]
+            self.assertEqual((h["hour_kst"], float(h["measured_pp"]), float(h["tokens_per_1pct"])),
+                             ("00:00", 1, 200))
+            ev = self.rows("--index-evidence", *args)[-1]
+            self.assertEqual((ev["first_pp"], ev["last_pp"], ev["prior_peak_pp"]), ("39", "41", "40"))
+        self.assertEqual(sum(float(day["measured_pp"]) for day in self.rows("--index")), 2)
+        self.append(sample("16:01", 0, 700, reset=1800604800), sample("16:20", 1, 800, reset=1800604800),
+                    sample("17:01", 1, 900, reset=1800604800), sample("17:20", 2, 1000, reset=1800604800))
+        self.assertEqual(float(self.rows("--index", "--hourly")[0]["measured_pp"]), 1)
+
+    def test_index_intervals_skip_conflicts_and_expired_deadlines(self):
+        self.append(sample("01:00", 1, 100), sample("01:01", 2, 200),
+                    sample("01:01", 3, 300), sample("01:02", 4, 400),
+                    sample("01:03", 5, 500, reset=0), sample("01:04", 6, 600))
+        self.assertEqual(self.rows("--index", "--steps"), [])
+        self.assertEqual(self.rows("--index")[0]["tokens_per_1pct"], "")
 
     def test_observed_steps_ignore_dips_jumps_and_discontinuities(self):
         series = [("01:00", 0), ("01:01", 1), ("01:02", 0), ("01:03", 1),

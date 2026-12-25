@@ -31,7 +31,9 @@ static NSString *number(Count n) {
     return fmt(@"%lld", n);
 }
 static NSString *rate(double x) {
-    return isfinite(x) ? number(llround(x)) : @"-";
+    if (!isfinite(x))
+        return @"-";
+    return x >= 1e15 ? fmt(@"%.2g", x) : number(llround(x));
 }
 static NSString *when(Count seconds, const char *format) {
     time_t t = seconds + 9 * 3600;
@@ -82,6 +84,8 @@ static NSString *sample(Hour r) {
 
 - (void)setReports:(Reports *)reports {
     _reports = reports;
+    if (!reports)
+        _steps = nil;
     _models = nil;
     _totals = nil;
     _resets = nil;
@@ -224,7 +228,7 @@ static NSString *sample(Hour r) {
         // Follow the newest row by default. Otherwise a refresh must not
         // change which observation the user is reading.
         ScorePeriod *anchor = nil;
-        if ((_offset || _selected) && [_model isEqual:_scores.model]) {
+        if ((_offset || _selected || _showSteps) && [_model isEqual:_scores.model]) {
             NSArray *items = _hourlyIndex ? [_scores hoursForDay:_offset] : _scores.days;
             if (_selected < (int)items.count)
                 anchor = items[_selected];
@@ -249,7 +253,108 @@ static NSString *sample(Hour r) {
     }
     _offset = MIN(_offset, MAX(0, (int)_scores.days.count - 1));
 }
+- (void)intervals:(NSArray<ScorePeriod *> *)items {
+    [self window:(int)items.count];
+    if (!_count || _scores.failed || _model.length) {
+        [self add:Hint
+             text:_model.length    ? @"Select All models with m for intervals."
+                  : _scores.failed ? @"Incomplete source data."
+                                   : @"No completed active hours yet."];
+        return;
+    }
+    ScorePeriod *d = items[_selected];
+    NSRange steps = [_scores intervals:_steps forPeriod:d hourly:_hourlyIndex];
+    _pageSize = MAX(1, _height - (int)_lines.count - 4);
+    _stepOffset = MAX(0, MIN(_stepOffset, (int)steps.length - _pageSize));
+    int end = MIN((int)steps.length, _stepOffset + _pageSize);
+    NSString *date = when(d.start * 3600, _hourlyIndex ? "%Y-%m-%d %H:00" : "%Y-%m-%d");
+    if (!steps.length) {
+        [self add:Hint text:fmt(@"%@  |  No 1%% intervals", date)];
+        return;
+    }
+    [self add:Header
+         text:fmt(@"%@ KST  |  %d-%d of %lu", date, _stepOffset + 1, end, (unsigned long)steps.length)];
+    BOOL wide = _width >= 79;
+    [self add:Header
+         text:wide ? @"  Quota %    Start - End (KST)        Total tokens     Tokens/1%  Notes"
+                   : @"Quota %  End      Total   Tok/1%  Note"];
+    const QuotaStep *a = _steps.bytes;
+    for (int i = _stepOffset; i < end; i++) {
+        QuotaStep r = a[NSMaxRange(steps) - 1 - i];
+        double per = (double)r.total / r.points;
+        BOOL avg = r.points > 1;
+        NSString *used = fmt(@"%d>%d", r.used - r.points, r.used);
+        NSString *note =
+            fmt(@"%@%@%@", r.initial ? @"first " : @"", r.gap ? @"gap " : @"", avg ? @"avg" : @"");
+        NSString *row;
+        if (wide) {
+            BOOL prior = (r.from / 3600000 + 9) / 24 != (r.to / 3600000 + 9) / 24;
+            NSString *times = fmt(@"%@-%@", when(r.from / 1000, prior ? "%m/%d %H:%M" : "%H:%M:%S"),
+                                  when(r.to / 1000, "%H:%M:%S"));
+            row = fmt(@"  %-9s  %-20s  %14lld  %12.0f  %@", used.UTF8String, times.UTF8String, r.total, per,
+                      note);
+        } else {
+            row = fmt(@"%-7s %@ %8s %8s  %@%@%@", used.UTF8String, when(r.to / 1000, "%H:%M"),
+                      number(r.total).UTF8String, rate(per).UTF8String, r.initial ? @"*" : @"",
+                      r.gap ? @"!" : @"", avg ? @"avg" : @"");
+        }
+        [self add:r.initial || r.gap ? Warning : Plain text:row];
+    }
+    [self add:Hint
+         text:wide ? @"First may be partial. Gap > 30 min. Jumps use averages. Grouped by end time."
+                   : @"* first  ! gap >30m  avg jump  KST"];
+}
 - (void)index {
+    NSArray<ScorePeriod *> *items = _hourlyIndex ? [_scores hoursForDay:_offset] : _scores.days;
+    if (_showSteps) {
+        [self intervals:items];
+        return;
+    }
+    if (_compareScores) {
+        [self comparison];
+        return;
+    }
+    NSString *unit = _hourlyIndex ? @"KST hour" : @"KST day";
+    BOOL wide = _width >= 69;
+    [self add:Header
+         text:wide ? fmt(@"  %-10s  %13s  %12s  %8s  %7s  %7s", unit.UTF8String, "Tokens per 1%", "Total",
+                         "Used", "Cover", "BS")
+                   : fmt(@"  %-10s  %10s  %8s", unit.UTF8String, "Tokens/1%", "Used")];
+    NSRange range = [self window:(int)items.count];
+    if (!_count) {
+        [self add:Hint text:@"No completed active hours yet."];
+        return;
+    }
+    for (int i = (int)range.location; i < (int)NSMaxRange(range); i++) {
+        ScorePeriod *d = items[i];
+        NSString *day = when(d.start * 3600, _hourlyIndex ? "%H:00     " : "%Y-%m-%d");
+        double pp = d.measured.points;
+        NSString *used = !d.measured.hours || _scores.failed ? @"-"
+                         : pp > 0 && pp < .01                ? @"<0.01%"
+                                                             : fmt(@"%.2f%%", pp);
+        NSString *value = rate(d.tokensPerPercent);
+        NSString *bs = isfinite(d.score) ? fmt(@"%.1f", d.score) : @"Unrated";
+        double coverage = d.raw ? 100. * d.measured.tokens / d.raw : 0;
+        [self row:i
+             text:wide ? fmt(@"%@  %13s  %12s  %8s  %6.1f%%  %7s", day, value.UTF8String,
+                             number(d.raw).UTF8String, used.UTF8String, coverage, bs.UTF8String)
+                       : fmt(@"%@  %10s  %8s", day, value.UTF8String, used.UTF8String)];
+    }
+    ScorePeriod *d = items[_selected];
+    BOOL partial = d.measured.tokens < d.raw;
+    [self add:Hint
+         text:wide ? fmt(@"%lld tokens   |   %lld covered   |   %d/%d hours measured", d.raw,
+                         d.measured.tokens, d.measured.hours, d.active)
+                   : fmt(@"%@ tokens   %.1f%% covered", number(d.raw),
+                         d.raw ? 100. * d.measured.tokens / d.raw : 0)];
+    [self add:partial ? Warning : Hint
+         text:_scores.failed                  ? @"Incomplete source data."
+              : !d.measured.hours             ? @"No paired quota readings."
+              : !isfinite(d.tokensPerPercent) ? @"No measured quota change."
+              : partial                       ? fmt(@"%.0f tokens/1%%  |  Estimate", d.tokensPerPercent)
+                                              : fmt(@"%.0f tokens/1%%  |  Average", d.tokensPerPercent)];
+}
+- (void)comparison {
     NSArray<ScorePeriod *> *items = _hourlyIndex ? [_scores hoursForDay:_offset] : _scores.days;
     NSString *unit = _hourlyIndex ? @"KST hour" : @"KST day";
     [self add:Header
@@ -347,11 +452,12 @@ static NSString *sample(Hour r) {
     [self add:Hint text:@"Closed hours only. - means no data."];
 }
 - (void)instructions {
-    if (_height < 15) {
+    if (_height < 16) {
         for (NSString *line in @[
                  @"1-6 views    Tab / Shift-Tab provider", @"j/k row      h/l page or period",
                  @"g latest     G last row", @"m/M model    Enter apply model",
-                 @"w quota      d index/trend period", @"t metric     r refresh    q quit"
+                 @"w quota      d index/trend period", @"s 1% steps   b BS score",
+                 @"t metric     r refresh    q quit"
              ])
             [self add:Plain text:line];
         return;
@@ -362,7 +468,7 @@ static NSString *sample(Hour r) {
              @"Left / Right      Older / newer (h / l)", @"g / Home          Latest",
              @"m / M             Next / previous model", @"Enter             Apply selected model",
              @"w                 Weekly / five hours", @"d                 Index day/hour",
-             @"d / t             Trend period / metric",
+             @"s / b             1% intervals / score", @"d / t             Trend period / metric",
              @"r                 Refresh local records", @"? / q             Close help / quit"
          ])
         [self add:Plain text:s];
@@ -379,6 +485,8 @@ static NSString *sample(Hour r) {
     BOOL index = _page == IndexPage && _provider != GeminiCLI;
     if (index && _hourlyIndex && !_help)
         title = @"Hourly index";
+    if (index && _showSteps)
+        title = @"1% intervals";
     [self add:Title
          text:_width < 50 ? fmt(@"TBT  /  %@  /  %@", t3 ? @"T3 Code" : providerName(_provider),
                                 _help ? @"Help" : title)
@@ -454,17 +562,19 @@ static NSString *sample(Hour r) {
         [_lines removeObjectsInRange:NSMakeRange(_height - 1, _lines.count - _height + 1)];
     while ((int)_lines.count < _height - 1)
         [self add:Plain text:@""];
-    [self add:Hint
-         text:_help ? @"? back    q quit"
-              : index && _hourlyIndex ? (_width >= 72
-                      ? @"d Daily    h/l day    Up/Down hour    g latest    ? help    q quit"
-                      : @"d Daily  h/l day  j/k hour  ? help  q")
-              : index ? (_width >= 72
-                      ? @"d Hourly    Up/Down day    m model    w window    ? help    q quit"
-                      : @"d Hourly  j/k day  m model  ? help  q")
-              : _width >= 78
-                  ? @"Tab provider   m model   w window   Arrows browse   r refresh   ? help   q quit"
-                  : @"Tab source  m model  w 5h  ? help  q"];
+    [self
+         add:Hint
+        text:_help                 ? @"? back    q quit"
+             : index && _showSteps ? @"s back   j/k scroll   h/l page   q quit"
+             : index && _hourlyIndex
+                 ? (_width >= 72 ? @"d Daily   s 1% steps   b metric   h/l day   j/k hour   ? help   q quit"
+                                 : @"d Daily  s 1%  b metric  h/l day  ?  q")
+             : index
+                 ? (_width >= 72 ? @"d Hourly   s 1% steps   b metric   j/k day   m model   ? help   q quit"
+                                 : @"d Hourly  s 1%  b metric  j/k day  ?  q")
+             : _width >= 78
+                 ? @"Tab provider   m model   w window   Arrows browse   r refresh   ? help   q quit"
+                 : @"Tab source  m model  w 5h  ? help  q"];
     return _lines;
 }
 @end

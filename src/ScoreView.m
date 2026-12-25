@@ -7,6 +7,10 @@ enum {
     ScoreBarsY = 433,
     ScoreBarsW = 797,
     ScoreBase = 538,
+    RateShift = 154,
+    StepsY = 456,
+    StepsHead = 86,
+    StepHeight = 44,
     ChecksY = 610,
     MatchesY = 851,
     MatchHead = 77,
@@ -177,20 +181,41 @@ static int columnIndex(Dashboard *v, int column) {
     int first = MIN((int)v.scores.days.count - n, MAX(0, v.scoreOffset - ScoreDays / 2));
     return first + n - 1 - column;
 }
-static NSRect historyRect(void) {
-    return NSMakeRect(ScoreBarsX, ScoreBarsY - 9, ScoreBarsW, ScoreBase - ScoreBarsY + 47);
+static NSRect historyRect(Dashboard *v) {
+    return NSMakeRect(ScoreBarsX, ScoreBarsY - 9 - (v.scoreComparison ? 0 : RateShift), ScoreBarsW,
+                      ScoreBase - ScoreBarsY + 47);
 }
 static int hoveredPeriod(Dashboard *view, NSPoint p) {
     int n = columnCount(view);
-    if (!n || !NSPointInRect(p, historyRect()))
+    if (!n || !NSPointInRect(p, historyRect(view)))
         return -1;
     return columnIndex(view, MIN(n - 1, (int)((p.x - ScoreBarsX) * n / ScoreBarsW)));
 }
+static NSString *rateNumber(double value, BOOL compact) {
+    if (!isfinite(value))
+        return @"—";
+    if (value >= (compact ? 1e12 : 1e15))
+        return fmt(@"%.2g", value);
+    return compact ? shortNumber(llround(value)) : number(llround(value));
+}
+static NSString *quotaUsed(ScorePeriod *d) {
+    if (!d.measured.hours || d.status == SourceFailure)
+        return @"—";
+    double value = d.measured.points;
+    if (value > 0 && value < .01)
+        return @"<0.01%";
+    return fmt(floor(value) == value ? @"%.0f%%" : @"%.2f%%", value);
+}
 static void drawHistory(Dashboard *v) {
+    BOOL rates = !v.scoreComparison;
     panel(NSMakeRect(27, 369, 890, 227));
-    label(v.scoreHourly ? @"Hourly index" : @"Daily index", 47, 385, 243, 17, Ink, YES, NO);
-    label(v.scoreHourly ? @"Select an hour (KST)   ·   — Unrated   ·   Reset markers in violet"
-                        : @"Select an active day   ·   Reset markers in violet",
+    NSString *title = rates ? (v.scoreHourly ? @"Hourly tokens per 1%" : @"Daily tokens per 1%")
+                            : (v.scoreHourly ? @"Hourly index" : @"Daily index");
+    label(title, 47, 385, 267, 17, Ink, YES, NO);
+    label(rates           ? fmt(@"%@   ·   — No rate   ·   Reset markers in violet",
+                      v.scoreHourly ? @"Select an hour (KST)" : @"Select an active day")
+          : v.scoreHourly ? @"Select an hour (KST)   ·   — Unrated   ·   Reset markers in violet"
+                          : @"Select an active day   ·   Reset markers in violet",
           317, 389, 578, 12.5, Muted, NO, YES);
     int n = columnCount(v);
     if (!n) {
@@ -201,20 +226,25 @@ static void drawHistory(Dashboard *v) {
     NSArray<ScorePeriod *> *items = periods(v);
     ScorePeriod *selected = selectedPeriod(v);
     uint32_t resetMask = selectedDay(v).resetMask;
-    double max = 20;
+    double max = rates ? 4 : 20;
     int indices[24];
     for (int i = 0; i < n; i++) {
         indices[i] = columnIndex(v, i);
         if (indices[i] < 0)
             continue;
-        double score = items[indices[i]].score;
+        double score = rates ? items[indices[i]].tokensPerPercent : items[indices[i]].score;
         if (isfinite(score))
-            max = MAX(max, ceil(score / 20.) * 20);
+            max = MAX(max, rates ? score : ceil(score / 20.) * 20);
+    }
+    if (rates) {
+        double tick = pow(10, floor(log10(max / 4)));
+        max = 4 * tick * ceil(max / (4 * tick));
     }
     for (int i = 0; i <= 4; i++) {
         CGFloat y = round(ScoreBase - (ScoreBase - ScoreBarsY) * i / 4.);
         rule(ScoreBarsX, y, ScoreBarsW, 1);
-        label(fmt(@"%.0f", max * i / 4.), 34, y - 8, 45, 11.5, Muted, NO, YES);
+        label(rates ? rateNumber(max * i / 4., YES) : fmt(@"%.0f", max * i / 4.), 31, y - 8, 50, 11.5,
+              Muted, NO, YES);
     }
     CGFloat cell = ScoreBarsW / (CGFloat)n, width = MIN(34, cell * .61);
     for (int i = 0; i < n; i++) {
@@ -233,14 +263,112 @@ static void drawHistory(Dashboard *v) {
             NSRectFill(NSMakeRect(at, ScoreBarsY, 1, ScoreBase - ScoreBarsY));
             glyph(@"arrow.clockwise", at, ScoreBarsY - 9, 10, Violet);
         }
-        if (d && isfinite(d.score)) {
-            CGFloat h = MAX(3, (ScoreBase - ScoreBarsY) * d.score / max);
+        double value = rates ? d.tokensPerPercent : d.score;
+        if (d && isfinite(value)) {
+            CGFloat h = MAX(3, (ScoreBase - ScoreBarsY) * value / max);
+            NSColor *color = rates ? (highlight ? Accent : Blue) : scoreTint(d);
             rounded(NSMakeRect(x - width / 2, ScoreBase - h, width, h), MIN(4, h / 2),
-                    [scoreTint(d) colorWithAlphaComponent:highlight ? 1 : .78], nil);
+                    [color colorWithAlphaComponent:highlight ? 1 : .78], nil);
         } else if (d)
             centered(@"—", x, ScoreBase - 24, cell - 2, 13, Muted, NO);
         NSString *tick = v.scoreHourly ? fmt(@"%02d", i) : stamp(d.start * 3600, @"M/d");
         centered(tick, x, ScoreBase + 12, cell - 2, 12, active ? Accent : d ? Muted : White(.36), active);
+    }
+}
+static void drawRateSummary(Dashboard *v, ScorePeriod *d) {
+    panel(NSMakeRect(27, 83, 890, 118));
+    rule(333, 101, 1, 82);
+    rule(634, 101, 1, 82);
+    double rate = d ? d.tokensPerPercent : NAN;
+    BOOL partial = d.measured.tokens < d.raw;
+    NSString *caption = v.failed            ? @"Incomplete source data"
+                        : !d.measured.hours ? @"No paired readings"
+                        : !isfinite(rate)   ? @"No measured change"
+                        : partial           ? @"Estimate · partial readings"
+                        : v.scoreHourly     ? @"Hourly average"
+                                            : @"Daily average";
+    label(@"Tokens per 1%", 48, 99, 262, 14, Ink, YES, NO);
+    label(rateNumber(rate, NO), 48, 119, 274, rate >= 1e12 ? 23 : 29, Accent, YES, NO);
+    label(caption, 48, 166, 272, 13, partial || v.failed ? Amber : Muted, NO, NO);
+    label(@"Total tokens", 356, 99, 260, 14, Ink, YES, NO);
+    label(d ? number(d.raw) : @"—", 356, 119, 266, d.raw >= 1e12 ? 21 : 29, Ink, YES, NO);
+    NSString *coverage =
+        !d.raw || v.failed ? @"—" : fmt(@"%.1f%% covered by readings", 100. * d.measured.tokens / d.raw);
+    label(coverage, 356, 166, 263, 13, partial ? Amber : Muted, NO, NO);
+    label(@"Measured quota used", 658, 99, 236, 14, Ink, YES, NO);
+    label(quotaUsed(d), 658, 119, 236, 29, Ink, YES, NO);
+    NSString *scope = v.five ? @"5-hour quota" : @"Weekly quota";
+    if (!v.scoreHourly && d && !v.failed)
+        scope = fmt(@"%@   ·   %d of %d hours", scope, d.measured.hours, d.active);
+    label(scope, 658, 166, 243, 13, Muted, NO, NO);
+}
+static NSRange selectedSteps(Dashboard *v, ScorePeriod *d) {
+    return [v.scores intervals:v.steps forPeriod:d hourly:v.scoreHourly];
+}
+static CGFloat stepsHeight(NSRange range) {
+    return range.length ? StepsHead + range.length * StepHeight + 12 : 122;
+}
+static void drawSteps(Dashboard *v, ScorePeriod *d) {
+    NSRange range = selectedSteps(v, d);
+    panel(NSMakeRect(27, StepsY, 890, stepsHeight(range)));
+    label(@"1% intervals", 47, StepsY + 15, 210, 17, Ink, YES, NO);
+    if (!range.length) {
+        NSString *reason = v.failed ? @"Incomplete source data."
+                           : v.scores.model.length
+                               ? @"Select All models to see account-wide intervals."
+                               : @"No whole percentage changes recorded in this period.";
+        centered(reason, 472, StepsY + 67, 817, 14, Muted, NO);
+        return;
+    }
+    const QuotaStep *rows = v.steps.bytes;
+    double peak = 1;
+    BOOL first = NO, jumps = NO, gaps = NO;
+    for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
+        peak = MAX(peak, (double)rows[i].total / rows[i].points);
+        first |= rows[i].initial;
+        jumps |= rows[i].points > 1;
+        gaps |= rows[i].gap;
+    }
+    label(fmt(@"Grouped by end time%@%@%@", first ? @"   ·   First may be partial" : @"",
+              gaps ? @"   ·   Gap > 30 min" : @"", jumps ? @"   ·   Jumps show averages" : @""),
+          232, StepsY + 19, 662, 12.5, Muted, NO, YES);
+    label(@"Quota used", 48, StepsY + 56, 125, 12, Muted, YES, NO);
+    label(@"Time (KST)", 198, StepsY + 56, 196, 12, Muted, YES, NO);
+    label(@"Duration", 409, StepsY + 56, 117, 12, Muted, YES, YES);
+    label(@"Tokens per 1%", 580, StepsY + 56, 314, 12, Muted, YES, YES);
+    NSRect visible = v.visibleRect;
+    visible.origin.y += BodyTop;
+    for (NSUInteger i = 0; i < range.length; i++) {
+        CGFloat y = StepsY + StepsHead + i * StepHeight;
+        if (y + StepHeight < NSMinY(visible))
+            continue;
+        if (y > NSMaxY(visible))
+            break;
+        QuotaStep s = rows[NSMaxRange(range) - 1 - i];
+        BOOL jump = s.points > 1;
+        double rate = (double)s.total / s.points;
+        NSColor *tint = s.initial || s.gap ? Amber : jump ? Violet : Blue;
+        rule(47, y, 848, 1);
+        label(fmt(@"%d%% → %d%%", s.used - s.points, s.used), 48, y + 12, 98, 14, Ink, YES, NO);
+        if (s.initial)
+            label(@"First", 145, y + (s.gap ? 6 : 14), 45, 12, Amber, YES, NO);
+        if (s.gap)
+            label(@"Gap", 145, y + (s.initial ? 22 : 14), 45, 12, Amber, YES, NO);
+        BOOL priorDay = (s.from / 3600000 + 9) / 24 != (s.to / 3600000 + 9) / 24;
+        NSString *from = stamp(s.from / 1000, priorDay ? @"M/d HH:mm:ss" : @"HH:mm:ss");
+        label(fmt(@"%@ – %@", from, stamp(s.to / 1000, @"HH:mm:ss")), 198, y + 13, 208, 13, Ink, NO, NO);
+        Count seconds = (s.to - s.from) / 1000;
+        NSString *duration = !seconds          ? @"<1s"
+                             : seconds >= 3600 ? fmt(@"%lldh %02lldm", seconds / 3600, seconds / 60 % 60)
+                             : seconds >= 60   ? fmt(@"%lldm %02llds", seconds / 60, seconds % 60)
+                                               : fmt(@"%llds", seconds);
+        label(duration, 409, y + 12, 117, 14, Ink, NO, YES);
+        rounded(NSMakeRect(569, y + 18, 152, 8), 4, Track, nil);
+        rounded(NSMakeRect(569, y + 18, MAX(3, 152 * rate / peak), 8), 4, tint, nil);
+        label(fmt(@"%@%@", rateNumber(rate, NO), jump ? @" avg" : @""), 729, y + (jump ? 4 : 12), 165, 14,
+              jump ? Violet : Ink, YES, YES);
+        if (jump)
+            label(fmt(@"%@ total", number(s.total)), 729, y + 24, 165, 11.5, Muted, NO, YES);
     }
 }
 static void drawChecks(ScorePeriod *d) {
@@ -341,6 +469,8 @@ static void drawMethod(ScorePeriod *d, BOOL hourly) {
 }
 @implementation Dashboard (ScoreDrawing)
 - (CGFloat)scoreHeight {
+    if (!self.scoreComparison)
+        return StepsY + stepsHeight(selectedSteps(self, selectedPeriod(self))) + 24;
     return methodTop(selectedPeriod(self)) + 249;
 }
 - (NSString *)scoreRange {
@@ -356,7 +486,7 @@ static void drawMethod(ScorePeriod *d, BOOL hourly) {
 - (void)scoreCursors {
     if (!self.scores.days.count)
         return;
-    NSRect rect = historyRect();
+    NSRect rect = historyRect(self);
     rect.origin.y -= BodyTop;
     int n = columnCount(self);
     CGFloat cell = rect.size.width / n;
@@ -365,6 +495,8 @@ static void drawMethod(ScorePeriod *d, BOOL hourly) {
             [self addCursorRect:NSMakeRect(rect.origin.x + cell * i, rect.origin.y, cell, rect.size.height)
                          cursor:NSCursor.pointingHandCursor];
     }
+    if (!self.scoreComparison)
+        return;
     rect = matchesRect(selectedPeriod(self));
     rect.origin.y -= BodyTop;
     [self addCursorRect:rect cursor:NSCursor.pointingHandCursor];
@@ -377,6 +509,8 @@ static void drawMethod(ScorePeriod *d, BOOL hourly) {
         self.selectScore(self.scoreHourly ? self.scoreOffset : index, nil);
         return;
     }
+    if (!self.scoreComparison)
+        return;
     ScorePeriod *d = selectedPeriod(self);
     int row = matchAt(d, p);
     if (row >= 0 && row < (int)d.matches.count) {
@@ -386,17 +520,41 @@ static void drawMethod(ScorePeriod *d, BOOL hourly) {
 }
 - (void)drawScore {
     ScorePeriod *d = selectedPeriod(self);
-    drawSummary(self, d);
-    drawHistory(self);
-    drawChecks(d);
-    drawMatches(d, self);
-    drawMethod(d, self.scoreHourly);
-    int hovered = hoveredPeriod(self, self.scorePointer), model = matchAt(d, self.scorePointer);
+    if (self.scoreComparison) {
+        drawSummary(self, d);
+        drawHistory(self);
+        drawChecks(d);
+        drawMatches(d, self);
+        drawMethod(d, self.scoreHourly);
+    } else {
+        drawRateSummary(self, d);
+        [NSGraphicsContext saveGraphicsState];
+        NSAffineTransform *shift = [NSAffineTransform transform];
+        [shift translateXBy:0 yBy:-RateShift];
+        [shift concat];
+        drawHistory(self);
+        [NSGraphicsContext restoreGraphicsState];
+        drawSteps(self, d);
+    }
+    int hovered = hoveredPeriod(self, self.scorePointer);
+    int model = self.scoreComparison ? matchAt(d, self.scorePointer) : -1;
     if (hovered >= 0) {
         ScorePeriod *day = periods(self)[hovered];
         NSString *format = self.scoreHourly ? @"MMM d, HH:mm 'KST'" : @"MMM d, yyyy";
         NSString *title = fmt(@"%@%@%@", stamp(day.start * 3600, format),
                               day.partial ? @"  ·  To date" : @"", day.resets ? @"  ·  Reset" : @"");
+        if (!self.scoreComparison) {
+            NSString *value = isfinite(day.tokensPerPercent)
+                                  ? fmt(@"%@ tokens / 1%%", rateNumber(day.tokensPerPercent, NO))
+                                  : @"No rate";
+            [self showHintAt:self.scorePointer
+                       title:title
+                       value:value
+                      detail:fmt(@"%@ tokens   ·   %@ used%@", shortNumber(day.raw), quotaUsed(day),
+                                 day.measured.tokens < day.raw ? @"   ·   Partial" : @"")
+                        tint:Accent];
+            return;
+        }
         NSString *value = isfinite(day.score)
                               ? fmt(@"%@   ·   %@", scoreLabel(day.score),
                                     uncertain(day) ? roundingStatus(day) : scoreBand(day.score))

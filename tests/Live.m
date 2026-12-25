@@ -97,6 +97,21 @@ static void codex(void) {
     append(file, [partial substringFromIndex:73]);
     verify(Codex, YES, 3400, (Count)partial.length);
 
+    // A gap and a multi-point jump span two live scans. Preserve the tail
+    // before the pause and keep an already-published snapshot immutable.
+    ScanStats stats;
+    NSData *initial, *updated;
+    scan(Codex, NO, &stats, &initial);
+    check(!stats.errors && initial.length == 2 * sizeof(QuotaStep));
+    Count size = append(file, event(61, 227, 150));
+    scan(Codex, NO, &stats, &updated);
+    check(!stats.errors && stats.bytes == size && updated.length == 3 * sizeof(QuotaStep));
+    check(initial.length == 2 * sizeof(QuotaStep));
+    QuotaStep jump = ((const QuotaStep *)updated.bytes)[2];
+    check(jump.used == 6 && jump.points == 4 && jump.gap && !wholeStep(jump));
+    check(jump.total == 4 * 120 + 400 + 150);
+    verify(Codex, NO, 3550, 0);
+
     // A delayed deadline and the next reset arrive in separate live updates
     // to the same hourly row. Replaying from disk must preserve both.
     check(unlink(file.fileSystemRepresentation) == 0);
