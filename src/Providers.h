@@ -6,7 +6,8 @@ typedef struct {
     Count shortReset;
     int t3;
     char model[80];
-    int reserved; // Preserve v3 size without writing stack padding to disk.
+    uint8_t tier, plan, served, reserved;
+    uint64_t turnKey;
 } Event;
 
 Count timestamp(NSString *str);

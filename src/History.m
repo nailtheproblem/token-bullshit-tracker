@@ -140,8 +140,8 @@ static BOOL indexFile(Index *index, FTSENT *file, BOOL claude, History *result, 
     int found = sqlite3_step(s);
     __block Count invalid = 0;
     Count signature = 0, actual = 0;
-    if (found == SQLITE_ROW && sqlite3_column_bytes(s, 0) == sizeof saved) {
-        memcpy(&saved, sqlite3_column_blob(s, 0), sizeof saved);
+    if (found == SQLITE_ROW && sqlite3_column_bytes(s, 0) == HistoryCursorBytes) {
+        memcpy(&saved, sqlite3_column_blob(s, 0), HistoryCursorBytes);
         saved.model[sizeof saved.model - 1] = 0;
         invalid = sqlite3_column_int64(s, 1);
         signature = sqlite3_column_int64(s, 2);
@@ -198,7 +198,7 @@ static BOOL indexFile(Index *index, FTSENT *file, BOOL claude, History *result, 
     result.bytes += bytes;
     s = index->save;
     sqlite3_bind_int64(s, 1, current.inode);
-    sqlite3_bind_blob(s, 2, &saved, sizeof saved, SQLITE_TRANSIENT);
+    sqlite3_bind_blob(s, 2, &saved, HistoryCursorBytes, SQLITE_TRANSIENT);
     sqlite3_bind_int64(s, 3, invalid);
     sqlite3_bind_int64(s, 4, signature);
     return execute(s);

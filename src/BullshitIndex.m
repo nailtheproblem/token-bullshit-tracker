@@ -1,7 +1,6 @@
 #import "BullshitIndex.h"
+#import "CodexSpeed.h"
 
-@implementation ScoreMatch
-@end
 @interface ScorePeriod ()
 @property NSRange targetRange, referenceRange;
 @end
@@ -15,9 +14,9 @@
 @property NSData *data;
 @property NSUInteger index;
 @property BOOL interruptedByReset;
-@property double priorPeak;
+@property double base, premium, baseNoCache, premiumNoCache;
 @property (readonly) Hour row;
-@property NSString *model;
+@property NSString *model, *group;
 @end
 @implementation ScoreRecord
 - (Hour)row {
@@ -56,7 +55,7 @@ NSString *scoreReason(ScoreStatus status) {
     return @[
         @"Measured", @"No aligned single-model hours", @"Limited reference history",
         @"Fewer than 3 matched hours", @"Less than 50% token coverage", @"Expected usage below 3 pp",
-        @"Incomplete source data", @"Expected usage below 1 pp"
+        @"Incomplete source data", @"Expected usage below 1 pp", @"Unknown speed or mixed plans"
     ][status];
 }
 
@@ -70,6 +69,27 @@ NSString *roundingStatus(ScorePeriod *day) {
     if (severity(day.low) < severity(day.score))
         return @"Lower level possible";
     return @"Level holds";
+}
+
+// Only tokens between the paired quota readings have a comparable speed.
+// Keep the wording and denominator identical in the macOS app and terminal.
+NSString *speedSummary(ScorePeriod *d) {
+    if (!d.measured.tokens || d.status == SourceFailure)
+        return @"";
+    NSMutableArray *parts = [NSMutableArray array];
+    Count counts[] = {d.fast, d.ultra, d.speedUnknown};
+    NSArray *names = @[ @"Fast", @"Ultrafast", @"Unknown" ];
+    for (int i = 0; i < 3; i++) {
+        if (!counts[i])
+            continue;
+        double share = 100. * counts[i] / d.measured.tokens;
+        NSString *amount = share < .1 ? @"<0.1%"
+                           : share > 99.95 && counts[i] < d.measured.tokens
+                               ? @">99.9%"
+                               : [NSString stringWithFormat:@"%.1f%%", share];
+        [parts addObject:[NSString stringWithFormat:@"%@ %@", names[i], amount]];
+    }
+    return [parts componentsJoinedByString:@" / "];
 }
 
 // The monitor also emits changes in the current, unscored hour. Ignore those
@@ -105,13 +125,60 @@ BOOL sameClosedReports(Reports *old, Reports *current, Count now) {
     return YES;
 }
 
-// The numerator is the endpoint change. Flat hours add volume and stay in
-// both pools. Shared endpoints cancel once per contiguous run.
-static void addHour(ScorePool *p, Hour r, BOOL newDay) {
+// Within a model the published relative weights are input : cache : output
+// = w : 1 : 5w. Use them only to estimate the speed premium on a mixed
+// workload. They do not define the size of a quota or replace its readings.
+static double baseWork(SpeedTokens t, double w) {
+    return w * ((t.total - t.cached) + 4. * t.output);
+}
+static void speedWork(ScoreRecord *r, Hour h) {
+    SpeedMix mix = h.speed;
+    if (!mix.plan || mix.unknown || mix.plan == PlanMixed || !matched(h))
+        return;
+    double w = inputWeight(r.model);
+    SpeedTokens all = {matched(h), h.cached - h.unpairedCached, h.output - h.unpairedOutput};
+    r.baseNoCache = baseWork(all, w);
+    r.base = r.baseNoCache + all.cached;
+    SpeedTokens buckets[] = {mix.fast, mix.ultra};
+    for (int i = 0; i < 2; i++) {
+        SpeedTokens t = buckets[i];
+        if (!t.total)
+            continue;
+        double factor = speedMultiplier(r.model.UTF8String, mix.plan, h.hour, i ? TierUltra : TierFast);
+        if (factor <= 1)
+            continue;
+        double base = baseWork(t, w);
+        r.premiumNoCache += (factor - 1) * base;
+        r.premium += (factor - 1) * (base + t.cached);
+    }
+}
+static double volume(ScorePool p, BOOL noCache) {
+    Count tokens = p.tokens - (noCache ? p.cached : 0);
+    double base = noCache ? p.baseNoCache : p.base;
+    double premium = noCache ? p.premiumNoCache : p.premium;
+    return base > 0 ? tokens * (1. + premium / base) : tokens;
+}
+
+@implementation ScoreMatch
+- (double)speedAdjustment {
+    if (!_supported || !_target.tokens || !_reference.tokens)
+        return NAN;
+    return (volume(_target, NO) / _target.tokens) / (volume(_reference, NO) / _reference.tokens);
+}
+@end
+
+static void addHour(ScorePool *p, ScoreRecord *record, BOOL newDay) {
+    Hour r = record.row;
     p->tokens += matched(r);
     p->cached += r.cached - r.unpairedCached;
     p->output += r.output - r.unpairedOutput;
-    p->points += r.last - r.first;
+    p->accelerated += r.speed.fast.total + r.speed.ultra.total;
+    p->requested += r.speed.requested;
+    p->base += record.base;
+    p->premium += record.premium;
+    p->baseNoCache += record.baseNoCache;
+    p->premiumNoCache += record.premiumNoCache;
+    p->points += quotaChange(r);
     p->hours++;
     p->dips += !!(r.flags & Reversal);
     p->runs += !r.startMS || p->endMS != r.startMS;
@@ -126,7 +193,7 @@ static ScorePool collect(NSArray<ScoreRecord *> *records, BOOL noDips) {
         if (noDips && (h.flags & Reversal))
             continue;
         Count day = midnight(h.hour);
-        addHour(&p, h, lastDay != day);
+        addHour(&p, record, lastDay != day);
         lastDay = day;
     }
     return p;
@@ -149,17 +216,23 @@ static BOOL similar(ScorePool today, Hour h) {
            closeShare(today.output, today.tokens, h.output - h.unpairedOutput, tokens, 1);
 }
 
-static BOOL eligible(ScoreRecord *record) {
+static BOOL aligned(ScoreRecord *record) {
     Hour h = record.row;
     return record.model.length && ![record.model isEqual:@"Unknown"] && matched(h) > 0 && h.startMS > 0 &&
            h.endMS > h.startMS;
+}
+static BOOL eligible(ScoreRecord *record) {
+    Hour h = record.row;
+    // Account percentage changes cannot be split between known and unknown
+    // work. Omit the whole hour from both sides, retaining all raw readings.
+    return aligned(record) && !h.speed.unknown && h.speed.plan != PlanMixed;
 }
 static BOOL supported(ScorePool ref) {
     return ref.days >= MinimumPeerDays && ref.hours >= MinimumPeerHours &&
            ref.points + 1e-9 >= MinimumPeerPoints;
 }
 static double expectation(ScorePool target, ScorePool ref) {
-    return ref.tokens ? (double)target.tokens / ref.tokens * ref.points : NAN;
+    return ref.tokens ? volume(target, NO) / volume(ref, NO) * ref.points : NAN;
 }
 
 // Keep account quota out of mixed-model hours. A model may only claim an
@@ -169,13 +242,7 @@ static NSArray<ScoreRecord *> *recordsFor(Reports *reports, NSString *filter, Co
     // A scheduled reset can first be observed in a later (even still open)
     // hour, or under another model. Exclude the split hour from both pools
     // and the exported evidence without changing the shared input rows.
-    const Boundary *points = markers.bytes;
-    NSMutableIndexSet *split = [NSMutableIndexSet indexSet];
-    for (NSUInteger i = 0; i < markers.length / sizeof(Boundary); i++) {
-        Count at = points[i].at;
-        if (at > 0 && at % 3600)
-            [split addIndex:at / 3600];
-    }
+    NSIndexSet *split = splitResetHours(markers);
     NSMutableDictionary<NSNumber *, NSString *> *owners = [NSMutableDictionary dictionary];
     if (!filter.length) {
         for (NSString *name in reports) {
@@ -191,34 +258,18 @@ static NSArray<ScoreRecord *> *recordsFor(Reports *reports, NSString *filter, Co
     NSMutableArray *records = [NSMutableArray array];
     NSData *data = reports[filter ?: @""];
     const Hour *rows = data.bytes;
-    // Walk account hours once, including hours hidden by a model filter.
-    // A stale drop across an hour or midnight must not charge a recovery twice.
-    NSData *account = reports[@""];
-    const Hour *all = account.bytes;
-    NSUInteger next = 0;
-    Count deadline = 0;
-    double peak = 0;
     for (NSUInteger i = 0; i < data.length / sizeof(Hour); i++) {
         Hour h = rows[i];
         if (h.hour >= now / 3600 || h.total <= 0)
             continue;
-        while (next < account.length / sizeof(Hour) && all[next].hour < h.hour) {
-            Hour prior = all[next++];
-            if (!prior.reset)
-                continue;
-            if (prior.boundary || llabs(prior.reset - deadline) > 90 || prior.endMS / 1000 >= deadline)
-                peak = 0;
-            deadline = prior.reset;
-            if (matched(prior) && prior.last > prior.first && ![split containsIndex:prior.hour])
-                peak = MAX(peak, prior.last);
-        }
         ScoreRecord *r = [ScoreRecord new];
-        if (h.reset && !h.boundary && llabs(h.reset - deadline) <= 90 && h.endMS / 1000 < deadline)
-            r.priorPeak = peak;
         r.model = filter.length ? filter : (owners[@(h.hour)] ?: @"");
         r.data = data;
         r.index = i;
         r.interruptedByReset = [split containsIndex:h.hour];
+        r.group = [NSString stringWithFormat:@"%d/%@", h.speed.plan, r.model];
+        if (eligible(r))
+            speedWork(r, h);
         [records addObject:r];
     }
     return records;
@@ -248,13 +299,19 @@ static ScorePeriod *evaluate(ScoreHistory *history, NSRange rows, NSRange refere
         if (paired && h.startMS > 0 && h.endMS > h.startMS) {
             measured.hours++;
             measured.tokens += paired;
-            measured.points += MAX(0., h.last - MAX(h.first, r.priorPeak));
+            measured.points += quotaChange(h);
+            d.fast += h.speed.fast.total;
+            d.ultra += h.speed.ultra.total;
+            d.speedUnknown += h.speed.unknown;
+            d.speedRequested += h.speed.requested;
         }
-        if (!eligible(r))
+        if (!eligible(r)) {
+            d.speedSkipped += aligned(r);
             continue;
-        if (!work[r.model])
-            work[r.model] = [NSMutableArray array];
-        [work[r.model] addObject:r];
+        }
+        if (!work[r.group])
+            work[r.group] = [NSMutableArray array];
+        [work[r.group] addObject:r];
     }
     d.measured = measured;
     NSMutableArray *matches = [NSMutableArray array];
@@ -262,20 +319,22 @@ static ScorePeriod *evaluate(ScoreHistory *history, NSRange rows, NSRange refere
     double cleanActual = 0, cleanExpected = 0, uncachedExpected = 0;
     double leaveOut[ReferenceDays] = {0};
     unsigned used = 0;
-    for (NSString *model in [work.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+    for (NSString *group in [work.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         ScoreMatch *m = [ScoreMatch new];
-        m.model = model;
-        ScorePool target = collect(work[model], NO);
+        ScoreRecord *firstRecord = work[group].firstObject;
+        m.model = firstRecord.model;
+        m.plan = firstRecord.row.speed.plan;
+        ScorePool target = collect(work[group], NO);
         m.target = target;
         ScorePool byDay[ReferenceDays] = {0};
         NSMutableArray *peers = [NSMutableArray array];
         for (NSUInteger i = reference.location; i < NSMaxRange(reference); i++) {
             ScoreRecord *r = records[i];
-            if (![r.model isEqual:model] || !eligible(r) || !similar(target, r.row))
+            if (![r.group isEqual:group] || !eligible(r) || !similar(target, r.row))
                 continue;
             [peers addObject:r];
             int lag = (int)((start - midnight(r.row.hour)) / 24) - 1;
-            addHour(&byDay[lag], r.row, NO);
+            addHour(&byDay[lag], r, NO);
         }
         ScorePool ref = collect(peers, NO);
         m.reference = ref;
@@ -288,27 +347,34 @@ static ScorePeriod *evaluate(ScoreHistory *history, NSRange rows, NSRange refere
         d.hours += target.hours;
         d.dips += target.dips;
         d.referenceHours += ref.hours;
+        d.acceleratedTarget += target.accelerated;
+        d.acceleratedReference += ref.accelerated;
+        d.requestedTarget += target.requested;
+        d.requestedReference += ref.requested;
         m.expected = expectation(target, ref);
         d.expected += m.expected;
         d.actual += target.points;
-        double scale = (double)target.tokens / ref.tokens;
+        double scale = volume(target, NO) / volume(ref, NO);
         actualLow += fmax(0, target.points - target.runs);
         actualHigh += target.points + target.runs;
         expectedLow += scale * fmax(0, ref.points - ref.runs);
         expectedHigh += scale * (ref.points + ref.runs);
         // Sensitivities hold the set of comparable models and peer assignments fixed.
-        ScorePool ct = collect(work[model], YES), cr = collect(peers, YES);
+        ScorePool ct = collect(work[group], YES), cr = collect(peers, YES);
         cleanActual += ct.points;
         cleanExpected += ct.tokens && cr.points > 0 ? expectation(ct, cr) : NAN;
-        uncachedExpected +=
-            ref.tokens > ref.cached && target.tokens > target.cached
-                ? (double)(target.tokens - target.cached) / (ref.tokens - ref.cached) * ref.points
-                : NAN;
+        uncachedExpected += ref.tokens > ref.cached && target.tokens > target.cached
+                                ? volume(target, YES) / volume(ref, YES) * ref.points
+                                : NAN;
         for (int j = 0; j < ReferenceDays; j++) {
             if (byDay[j].hours)
                 used |= 1u << j;
-            leaveOut[j] += (double)target.tokens / (ref.tokens - byDay[j].tokens) *
-                           fmax(0, ref.points - byDay[j].points);
+            ScorePool rest = ref;
+            rest.tokens -= byDay[j].tokens;
+            rest.base -= byDay[j].base;
+            rest.premium -= byDay[j].premium;
+            rest.points = fmax(0, ref.points - byDay[j].points);
+            leaveOut[j] += expectation(target, rest);
         }
     }
     d.matches = matches;
@@ -316,6 +382,7 @@ static ScorePeriod *evaluate(ScoreHistory *history, NSRange rows, NSRange refere
     d.coverage = d.raw ? 100. * d.tokens / d.raw : 0;
     double minimum = hourly ? MinimumHourlyExposure : MinimumExposure;
     d.status = history.failed                            ? SourceFailure
+               : !matches.count && d.speedSkipped        ? MissingSpeed
                : !matches.count                          ? MissingReadings
                : !d.supportedModels                      ? ShortReference
                : !hourly && d.hours < MinimumTargetHours ? FewHours
@@ -415,6 +482,14 @@ ScoreHistory *scoreHistory(Reports *reports, Provider provider, BOOL five, NSStr
 static NSString *scoreValue(double d) {
     return isfinite(d) ? [NSString stringWithFormat:@"%.10f", d] : @"";
 }
+static NSString *quotaValue(double d) {
+    // Preserve the existing CSV representation whenever it round-trips.
+    // Tiny increases must not disappear next to a finite per-point rate.
+    NSString *standard = scoreValue(d);
+    if (!standard.length || standard.doubleValue == d)
+        return standard;
+    return [NSString stringWithFormat:@"%.17g", d];
+}
 NSString *scoreCSV(ScoreHistory *history, ScoreExport format) {
     NSString *provider = providerName(history.provider), *window = history.five ? @"5h" : @"weekly";
     NSString *prefix =
@@ -424,16 +499,23 @@ NSString *scoreCSV(ScoreHistory *history, ScoreExport format) {
     if (format == HourlyEvidence) {
         [s appendString:
                 @"day_kst,hour_utc,model,raw_tokens,unpaired,matched_tokens,matched_cached,matched_output,"
-                 "first_pp,last_pp,start_ms,end_ms,flags_mask,prior_peak_pp\n"];
+                 "first_pp,last_pp,start_ms,end_ms,flags_mask,prior_peak_pp,quota_plan,"
+                 "fast_tokens,fast_cached,fast_output,ultrafast_tokens,ultrafast_cached,"
+                 "ultrafast_output,unknown_speed_tokens,requested_speed_tokens\n"];
         for (ScoreRecord *r in history.records) {
             @autoreleasepool {
                 Hour h = r.row;
                 Count tokens = matched(h);
-                [s appendFormat:@"%@,%@,%lld,%@,%lld,%lld,%lld,%lld,%lld,%.17g,%.17g,%lld,%lld,%d,%.17g\n",
+                [s appendFormat:@"%@,%@,%lld,%@,%lld,%lld,%lld,%lld,%lld,%.17g,%.17g,%lld,%lld,%d,%.17g,",
                                 prefix, stamp(h.hour * 3600, @"yyyy-MM-dd"), h.hour, csvQuoted(r.model),
                                 h.total, h.unpaired, tokens, tokens ? h.cached - h.unpairedCached : 0,
                                 tokens ? h.output - h.unpairedOutput : 0, h.first, h.last, h.startMS,
-                                h.endMS, h.flags, r.priorPeak];
+                                h.endMS, h.flags, h.priorPeak];
+                SpeedMix m = tokens ? h.speed : (SpeedMix){0};
+                [s appendFormat:@"%@,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n",
+                                tokens && history.provider == Codex ? planLabel(m.plan) : @"", m.fast.total,
+                                m.fast.cached, m.fast.output, m.ultra.total, m.ultra.cached, m.ultra.output,
+                                m.unknown, m.requested];
             }
         }
         return s;
@@ -444,7 +526,9 @@ NSString *scoreCSV(ScoreHistory *history, ScoreExport format) {
                      "active_hours,scored_hours,dip_hours,models,reference_hours,reference_days,"
                      "observed_pp,expected_pp,relative_drain_percent,rounding_low,rounding_high,"
                      "omit_day_low,omit_day_high,no_dips_score,no_cache_score,resets,rounding_status,"
-                     "tokens_per_1pct,measured_pp,measured_tokens,measured_hours\n"];
+                     "tokens_per_1pct,measured_pp,measured_tokens,measured_hours,fast_tokens,"
+                     "ultrafast_tokens,unknown_speed_tokens,requested_speed_tokens,speed_excluded_hours,"
+                     "accelerated_scored_tokens,accelerated_reference_tokens,requested_reference_tokens\n"];
     for (NSUInteger i = 0; i < history.days.count; i++) {
         @autoreleasepool {
             NSArray *periods = hourly ? [history hoursForDay:i] : @[ history.days[i] ];
@@ -459,16 +543,19 @@ NSString *scoreCSV(ScoreHistory *history, ScoreExport format) {
                                 isfinite(d.score) ? @(severity(d.score) + 1) : @"", scoreReason(d.status),
                                 d.raw, d.tokens, scoreValue(d.coverage), d.active, d.hours, d.dips,
                                 d.supportedModels, d.referenceHours, d.referenceDays,
-                                d.tokens ? scoreValue(d.actual) : @"",
-                                d.tokens ? scoreValue(d.expected) : @"",
+                                d.tokens ? quotaValue(d.actual) : @"",
+                                d.tokens ? quotaValue(d.expected) : @"",
                                 d.status == ScoreReady ? scoreValue(100 * (d.actual / d.expected - 1))
                                                        : @"",
                                 scoreValue(d.low), scoreValue(d.high), scoreValue(d.omitLow),
                                 scoreValue(d.omitHigh), scoreValue(d.noDips), scoreValue(d.noCache),
                                 d.resets, roundingStatus(d)];
-                [s appendFormat:@"%@,%@,%lld,%d\n", scoreValue(d.tokensPerPercent),
-                                d.measured.hours ? scoreValue(d.measured.points) : @"", d.measured.tokens,
+                [s appendFormat:@"%@,%@,%lld,%d,", scoreValue(d.tokensPerPercent),
+                                d.measured.hours ? quotaValue(d.measured.points) : @"", d.measured.tokens,
                                 d.measured.hours];
+                [s appendFormat:@"%lld,%lld,%lld,%lld,%d,%lld,%lld,%lld\n", d.fast, d.ultra, d.speedUnknown,
+                                d.speedRequested, d.speedSkipped, d.acceleratedTarget,
+                                d.acceleratedReference, d.requestedReference];
             }
         }
     }

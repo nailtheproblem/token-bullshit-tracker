@@ -35,8 +35,15 @@ static NSString *pct(double n) {
         return fmt(@"%.0f", n);
     return fmt(@"%.2f", n);
 }
+NSString *rateNumber(double value, BOOL compact) {
+    if (!isfinite(value))
+        return @"—";
+    if (value >= (compact ? 1e12 : 1e15))
+        return fmt(@"%.2g", value);
+    return compact ? shortNumber(llround(value)) : number(llround(value));
+}
 static NSString *rateLabel(double rate) {
-    return isfinite(rate) ? shortNumber(llround(rate)) : @"—";
+    return rateNumber(rate, YES);
 }
 NSString *deltaLabel(double delta) {
     return isfinite(delta) ? fmt(@"%+.1f%%", delta) : @"—";
@@ -633,7 +640,7 @@ static NSString *scenarioLabel(Range r) {
             uncached += r.input;
             peak = MAX(peak, r.total);
             if (valid(r))
-                maxChange = MAX(maxChange, r.last - r.first);
+                maxChange = MAX(maxChange, quotaChange(r));
         }
     }
     int height = _mode == ModelsMode ? 281 + RowHeight * (int)[_snapshot[@"models"] count] + 68
@@ -852,7 +859,7 @@ static NSString *scenarioLabel(Range r) {
             join = NO;
             continue;
         }
-        NSPoint p = NSMakePoint(x, FloorY - PlotHeight * (r.last - r.first) / maxChange);
+        NSPoint p = NSMakePoint(x, FloorY - PlotHeight * quotaChange(r) / maxChange);
         if (join && !(r.flags & Partial))
             [path lineToPoint:p];
         else
@@ -903,7 +910,7 @@ static NSString *scenarioLabel(Range r) {
             Hour r = slots[i];
             if (!valid(r) || !r.hour)
                 continue;
-            CGFloat x = PlotX + (i + .5) * step, y = FloorY - PlotHeight * (r.last - r.first) / maxChange;
+            CGFloat x = PlotX + (i + .5) * step, y = FloorY - PlotHeight * quotaChange(r) / maxChange;
             point(x, y, 5, Panel);
             point(x, y, 3.4, Amber);
         }
@@ -920,12 +927,12 @@ static NSString *scenarioLabel(Range r) {
         NSString *value = r.hour ? (r.total ? fmt(@"%@ tokens", number(r.total)) : @"Quota sample only")
                                  : @"No activity recorded";
         if (rates)
-            value = isfinite(perPoint(r)) ? fmt(@"%@ tokens / pp", number(llround(perPoint(r))))
+            value = isfinite(perPoint(r)) ? fmt(@"%@ tokens / pp", rateNumber(perPoint(r), NO))
                     : matched(r)          ? @"No quota change"
                                           : @"No comparable readings";
         label(value, x + 14, 301, w - 25, 13, Accent, YES, NO);
         NSString *detail = _source == GeminiCLI && r.hour ? fmt(@"%@ output", number(r.output))
-                           : r.hour && valid(r)           ? fmt(@"Quota change   +%g pp", r.last - r.first)
+                           : r.hour && valid(r)           ? fmt(@"Quota change   +%g pp", quotaChange(r))
                                                           : @"No comparable samples";
         if (rates)
             detail = isfinite(rolling[hover]) ? fmt(@"3h pooled    %@ / pp", rateLabel(rolling[hover]))
@@ -1122,7 +1129,7 @@ static NSString *scenarioLabel(Range r) {
         NSString *value = @"No eligible hours";
         if (b.total)
             value = rightChart ? fmt(@"%.6f pp / 1M", drain(b))
-                    : b.points ? fmt(@"%@ tokens / pp", number(llround(efficiency(b))))
+                    : b.points ? fmt(@"%@ tokens / pp", rateNumber(efficiency(b), NO))
                                : @"No measured change";
         [self showHintAt:NSMakePoint(65 + 40 * hover + 451 * rightChart, 574)
                    title:fmt(@"%d–%d%% used   ·   %d h", 10 * hover, 10 * hover + 10, b.hours)
@@ -1267,8 +1274,7 @@ static NSString *scenarioLabel(Range r) {
             bandPeak = fmax(bandPeak, j ? drain(b) : efficiency(b));
         }
         if (bandPeak > 0)
-            label(j ? fmt(@"%.4f", bandPeak) : shortNumber(llround(bandPeak)), x + 16, 519, 75, 11, Muted,
-                  NO, NO);
+            label(j ? fmt(@"%.4f", bandPeak) : rateLabel(bandPeak), x + 16, 519, 75, 11, Muted, NO, NO);
         rule(x + 18, 541, 402, 1);
         rule(x + 18, 619, 402, 1);
         for (int i = 0; i < 10; i++) {
@@ -1313,7 +1319,7 @@ static NSString *scenarioLabel(Range r) {
         Band b = c.bands[i];
         NSArray *cells = @[
             fmt(@"%d–%d%%", 10 * i, 10 * i + 10), fmt(@"%d", b.hours), b.total ? number(b.total) : @"—",
-            b.total ? fmt(@"%g pp", b.points) : @"—", b.points ? number(llround(efficiency(b))) : @"—",
+            b.total ? fmt(@"%g pp", b.points) : @"—", rateNumber(efficiency(b), NO),
             b.total ? fmt(@"%.4f", drain(b)) : @"—",
             b.total ? fmt(@"%.1f%%", 100. * b.cached / b.total) : @"—",
             b.total ? fmt(@"%.2f%%", 100. * b.output / b.total) : @"—"
@@ -1518,8 +1524,8 @@ static NSString *scenarioLabel(Range r) {
             r.flags & Single ? fmt(@"%@%%", pct(r.last))
             : r.first >= 0   ? fmt(@"%@ → %@%%", pct(r.first), pct(r.last))
                              : @"—",
-            ok ? fmt(@"+%@ pp", pct(r.last - r.first)) : @"—",
-            matched(r) ? fmt(@"%.4f", (r.last - r.first) * 1e6 / matched(r)) : @"—", note
+            ok ? fmt(@"+%@ pp", pct(quotaChange(r))) : @"—",
+            matched(r) ? fmt(@"%.4f", quotaChange(r) * 1e6 / matched(r)) : @"—", note
         ];
         if (!r.total && r.seen)
             cells = @[ cells[0], @"—", @"—", @"—", cells[4], cells[5], @"—", note ];
@@ -1528,9 +1534,8 @@ static NSString *scenarioLabel(Range r) {
             cached = matched(r) ? fmt(@"%.1f%%", 100. * (r.cached - r.unpairedCached) / matched(r)) : @"—";
             double rate = perPoint(r), diff = 100 * (rate / pooledRate(history) - 1);
             cells = @[
-                cells[0], matched(r) ? number(matched(r)) : @"—", cells[5],
-                isfinite(rate) ? number(llround(rate)) : @"—",
-                isfinite(rolling[i]) ? number(llround(rolling[i])) : @"—", deltaLabel(diff), cached, note
+                cells[0], matched(r) ? number(matched(r)) : @"—", cells[5], rateNumber(rate, NO),
+                rateNumber(rolling[i], NO), deltaLabel(diff), cached, note
             ];
             for (int k = 0; k < 8; k++)
                 label(cells[k], left[k], y + 10, width[k], k == 7 ? 12 : 13,
@@ -1548,10 +1553,10 @@ static NSString *scenarioLabel(Range r) {
                 ];
             for (int k = 0; k < 8; k++)
                 label(cells[k], left[k], y + 10, width[k], k == 7 ? 12 : 13,
-                      k == 7                                                     ? Muted
-                      : k == 1                                                   ? Accent
-                      : _source != GeminiCLI && k == 5 && ok && r.last > r.first ? Amber
-                                                                                 : Ink,
+                      k == 7                                                       ? Muted
+                      : k == 1                                                     ? Accent
+                      : _source != GeminiCLI && k == 5 && ok && quotaChange(r) > 0 ? Amber
+                                                                                   : Ink,
                       k == 1, k > 0 && k < 7);
         }
         rule(28, y + RowHeight - 1, 888, 1);

@@ -15,7 +15,9 @@ static int report(BOOL watch) {
         double start = NSProcessInfo.processInfo.systemUptime;
         ScanStats stats = {0};
         NSData *points = nil;
-        Reports *reports = scan(source, five, &stats, steps ? &points : NULL);
+        Reports *reports = (indexReport || indexEvidence) && !steps
+                               ? scan(source, five, &stats, NULL)
+                               : scanUsage(source, five, &stats, steps ? &points : NULL);
         if (watch && source == Codex)
             monitorCodexCredits(stats, ^{
                 report(YES);
@@ -82,20 +84,20 @@ static int report(BOOL watch) {
                        stamp(r.hour * 3600, @"MMM dd HH:mm").UTF8String, r.total, matched(r), r.cached,
                        r.output, used.UTF8String);
                 if (valid(r)) {
-                    printf("%5g pp", r.last - r.first);
+                    printf("%5g pp", quotaChange(r));
                     if (matched(r))
-                        printf("  %8.4f", (r.last - r.first) * 1e6 / matched(r));
+                        printf("  %8.4f", quotaChange(r) * 1e6 / matched(r));
                     else
                         printf("         -");
                 } else
                     printf("       -         -");
                 double rate = perPoint(r), rolling = rollingRate(a, i);
                 if (isfinite(rate))
-                    printf(" %14lld", llround(rate));
+                    printf(" %14.0f", round(rate));
                 else
                     printf("              -");
                 if (isfinite(rolling))
-                    printf(" %12lld", llround(rolling));
+                    printf(" %12.0f", round(rolling));
                 else
                     printf("            -");
                 if (r.flags & Mixed)
@@ -163,7 +165,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         umask(0077);
         if (argc == 2 && !strcmp(argv[1], "--version")) {
-            puts("Token BS Tracker 1.9.0 (build 11)");
+            puts("Token BS Tracker 1.10.0 (build 13)");
             return 0;
         }
         if (argc == 2 && !strcmp(argv[1], "--sync-announcements"))

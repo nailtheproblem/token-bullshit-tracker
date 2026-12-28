@@ -60,7 +60,7 @@ Run **`tbt --tui`** after a source install. For the downloaded app, use the bund
 
 Press **1–6** for hourly usage, models, the Bullshit Index, resets, trends and the T3 snapshot. **Tab** switches providers, **?** shows the keys and **q** quits. The dashboard works offline. It reads saved quota samples and refreshes only the rows that change.
 
-Use `tbt --watch` for a plain-text report or `tbt` for CSV. Run `tbt --version` to check for **1.9.0 (build 11)**. If you installed a separate copy of `tbt`, update it along with the app.
+Use `tbt --watch` for a plain-text report or `tbt` for CSV. Run `tbt --version` to check the installed build. Speed-aware Codex comparisons are available in **1.10.0**. If you installed a separate copy of `tbt`, update it along with the app.
 
 [All commands](docs/guide.md#terminal) · [Benchmarks](docs/benchmarks.md) · [Build without installing](docs/guide.md#build-from-source) · [Uninstall](docs/guide.md#uninstall)
 
@@ -80,11 +80,13 @@ Suppose the logs suggest a job usually costs **6 percentage points**. Today it c
 
 The app looks back up to 28 days for the same provider, quota window and model, then matches the cache and output mix. It shows the actual and expected changes alongside the score. Sparse records earn **Unrated**. A score of **0** means the sample qualified and the observed drain stayed at or below its reference.
 
+For Codex, the estimate accounts for the speed used in **both** periods. If the same work normally costs 4 pp on Standard and the model’s [included Fast rate](https://learn.chatgpt.com/docs/pricing#speed-multipliers) is 2×, the estimate becomes 8 pp. **Tokens per 1%** stays based on actual readings. A requested speed can differ from the speed served. Hours with unknown speeds stay out of the score.
+
 [How to read the dial](docs/guide.md#bullshit-index) · [Formula and sample requirements](docs/measurement.md#bullshit-index) · [Independent checker](tools/verify_index.py)
 
 ![Five-level dial and daily history, with the rounding range and reference for each model](docs/index.png)
 
-<p align="center"><sub>Synthetic example · 26.00 pp observed against 13.02 pp expected</sub></p>
+<p align="center"><sub>Synthetic example · 23.00 pp observed against 10.90 pp expected</sub></p>
 
 ## Usage trends
 
@@ -127,7 +129,7 @@ Quota applies to the account. The token count comes from this Mac and includes c
 
 ## Privacy
 
-The app watches local files with FSEvents and resumes from saved offsets. The cache excludes prompts and replies. The historical index runs on demand and reuses its work on the next visit. There’s no telemetry, server or login item.
+The app watches local files with FSEvents and resumes from saved offsets. The cache excludes prompts, replies and raw Codex turn identifiers. To resolve missing speeds, Tracker can read local T3 run settings and Codex diagnostic tags. Set `TBT_SPEED_METADATA=off` to skip both [optional sources](docs/guide.md#local-data). The historical index runs on demand and reuses its work on the next visit. There’s no telemetry, server or login item.
 
 For reset evidence, the app and `--watch` can read the Codex reset balance and fetch public announcements from [Codex Resets](https://codex-resets.com/). They never spend a reset credit or send usage logs to the feed. Gemini quota checks use `agy usage --json`. [Network settings](docs/guide.md#network-settings)
 

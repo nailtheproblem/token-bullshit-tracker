@@ -19,11 +19,14 @@ typedef NS_ENUM(int, ScoreStatus) {
     LowCoverage,
     LowExposure,
     SourceFailure,
-    LowHourlyExposure
+    LowHourlyExposure,
+    MissingSpeed
 };
 
 typedef struct {
     Count tokens, cached, output, endMS;
+    Count accelerated, requested;
+    double base, premium, baseNoCache, premiumNoCache;
     double points;
     int hours, runs, dips, days;
 } ScorePool;
@@ -31,9 +34,11 @@ typedef struct {
 // Each reference is estimated independently for a particular target period and model.
 @interface ScoreMatch : NSObject
 @property NSString *model;
+@property int plan;
 @property ScorePool target, reference;
 @property BOOL supported;
 @property double expected;
+@property (readonly) double speedAdjustment;
 @end
 
 @interface ScorePeriod : NSObject
@@ -46,6 +51,10 @@ typedef struct {
 @property ScoreStatus status;
 @property int active, hours, referenceHours, referenceDays, supportedModels, dips, resets;
 @property Count tokens;
+// Speed breakdown uses matched tokens. Comparison coverage is stricter.
+@property Count fast, ultra, speedUnknown, speedRequested;
+@property Count acceleratedTarget, acceleratedReference, requestedTarget, requestedReference;
+@property int speedSkipped;
 @property double actual, expected, coverage, score, low, high;
 @property double noDips, noCache, omitLow, omitHigh;
 @property NSArray<ScoreMatch *> *matches;
@@ -69,6 +78,7 @@ int severity(double score);
 NSString *scoreBand(double score);
 NSString *scoreReason(ScoreStatus status);
 NSString *roundingStatus(ScorePeriod *day);
+NSString *speedSummary(ScorePeriod *period);
 BOOL sameClosedReports(Reports *old, Reports *current, Count now);
 ScoreHistory *scoreHistory(Reports *reports, Provider provider, BOOL five, NSString *model, Count now,
                            BOOL failed);

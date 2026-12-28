@@ -33,7 +33,7 @@ static void record(Band *b, Hour h) {
     b->total += matched(h);
     b->cached += h.cached - h.unpairedCached;
     b->output += h.output - h.unpairedOutput;
-    b->points += h.last - h.first;
+    b->points += quotaChange(h);
     b->hours++;
 }
 // Assign each whole hour independently at each resolution. Never interpolate across a threshold.
@@ -112,7 +112,7 @@ NSString *curveCSV(NSData *curves) {
         for (int j = 0; j < 12; j++) {
             Band b = j < 2 ? c.halves[j] : c.bands[j - 2];
             int start = j < 2 ? 50 * j : 10 * (j - 2);
-            [s appendFormat:@"%@,%@,%@,%d-%d,%d,%lld,%lld,%lld,%.10g,", stamp(c.begin, @"yyyy-MM-dd HH:mm"),
+            [s appendFormat:@"%@,%@,%@,%d-%d,%d,%lld,%lld,%lld,%.17g,", stamp(c.begin, @"yyyy-MM-dd HH:mm"),
                             stamp(c.end, @"yyyy-MM-dd HH:mm"), c.current ? @"latest" : @"past", start,
                             start + (j < 2 ? 50 : 10), b.hours, b.total, b.cached, b.output, b.points];
             if (isfinite(efficiency(b)))

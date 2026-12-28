@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import math
 import time
 from datetime import datetime
 from fractions import Fraction as F
@@ -12,6 +13,21 @@ from pathlib import Path
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def binary64(value):
+    """Exact rational value of a native double, including rounding after an operation."""
+    return F.from_float(float(value))
+
+
+def exported(value):
+    """The numeric value of the CSV's 17-significant-digit representation."""
+    return F(format(float(value), ".17g"))
+
+
+def displayed(value, digits):
+    """Native fixed-width outputs round once, at the displayed decimal place."""
+    return F(format(value, f".{digits}f")) if math.isfinite(value) else None
 
 
 def check(row, key, expected, tolerance=0):
@@ -32,7 +48,9 @@ def summarize(rows, skip=0, cached=True):
         runs += end != r["start_ms"]
         end = r["end_ms"]
         tokens += r["tokens"] - (0 if cached else int(r["matched_cached"]))
-        points += r["b"] - r["a"]
+        points += r["points"]
+        if "prior_peak_pp" in r:
+            points = binary64(points)
     return tokens, points, runs
 
 
@@ -42,6 +60,23 @@ def compare(halves, **options):
     u, q, m = b
     if not (t and p and u and q):
         return None, None, None
+    if "prior_peak_pp" in halves[0][0]:
+        # The two published drain rates are divided after separate
+        # binary64 operations. Algebraic cancellation loses significant
+        # digits near zero, especially for the upper rounding scenario.
+        x, y = float(p), float(q)
+        before, after = x * 1e6 / t, y * 1e6 / u
+        relative = displayed(100 * (after / before - 1), 8) if before and after else None
+        # The native scenario treats an almost zero lower denominator as zero.
+        if abs(x - n) < 1e-9:
+            x = n
+        if abs(y - m) < 1e-9:
+            y = m
+        ratio = float(t) / u
+        low = displayed(100 * (ratio * max(0, y - m) / (x + n) - 1), 8)
+        high = displayed(100 * (ratio * (y + m) / (x - n) - 1), 8) if x > n else "unbounded"
+        return relative, low, high
+
     def change(x, y):
         return 100 * (F(t, u) * y / x - 1)
     return (change(p, q), change(p + n, max(0, q - m)),
@@ -56,19 +91,30 @@ def prepare(rows):
         previous = hour
         r["mask"] = int(r["flags_mask"])
         key = "weekly_" if "weekly_start" in r else "five_hour_"
-        r["a"], r["b"] = (F(r[key + x] or -1) for x in ("start", "end"))
+        # New exports round-trip each input. Subtracting the printed decimal
+        # fractions directly can differ from the difference of the stored
+        # doubles. Keep the exact decimal rule for legacy files.
+        precise = "prior_peak_pp" in r
+        read = binary64 if precise else F
+        r["a"], r["b"] = (read(r[key + x] or -1) for x in ("start", "end"))
+        peak = read(r.get("prior_peak_pp", "0"))
+        require(0 <= peak <= 100, f"Invalid previous quota peak at {hour}")
+        r["points"] = read(max(F(), r["b"] - max(r["a"], peak)))
         ok = 0 <= r["a"] <= r["b"] <= 100 and r["a"] < 100 and not (r["mask"] & ~(1 | 8 | 64))
         r["tokens"] = int(r["total"]) - int(r["unpaired"]) if ok else 0
         require(r["tokens"] == int(r["matched_tokens"]) >= 0, f"Denominator mismatch at {hour}")
         if r["tokens"]:
             require(int(r["start_ms"]) < int(r["end_ms"]), f"Invalid endpoints at {hour}")
             require(int(r["matched_cached"]) + int(r["matched_output"]) <= r["tokens"], "Invalid components")
-            require(F(r["change_pp"]) == r["b"] - r["a"], f"Change mismatch at {hour}")
+        if ok:
+            expected = exported(r["points"]) if precise else r["points"]
+            require(r["change_pp"] and F(r["change_pp"]) == expected, f"Change mismatch at {hour}")
 
 
 def verify(hours, bands):
     prepare(hours)
     require(bands, "No exported cycles")
+    precise = "prior_peak_pp" in hours[0]
     cycles = 0
     previous_end = 0
     for key, group in groupby(bands, lambda r: (int(r["cycle_start_s"]), int(r["cycle_end_s"]))):
@@ -102,16 +148,20 @@ def verify(hours, bands):
                 check(row, "total_tokens", t)
                 check(row, "cached_tokens", sum(int(r["matched_cached"]) for r in subset))
                 check(row, "output_tokens", sum(int(r["matched_output"]) for r in subset))
-                check(row, "change_pp", p)
-                check(row, "tokens_per_pp", t / p if p else None, F(1, 2))
-                check(row, "pp_per_million", p * 1000000 / t if t else None, F(51, 10**8))
+                check(row, "change_pp", exported(p) if precise else p)
+                if precise:
+                    check(row, "tokens_per_pp", displayed(float(t) / float(p), 0) if p else None)
+                    check(row, "pp_per_million", displayed(float(p) * 1e6 / t, 6) if t else None)
+                else:
+                    check(row, "tokens_per_pp", t / p if p else None, F(1, 2))
+                    check(row, "pp_per_million", p * 1000000 / t if t else None, F(51, 10**8))
             if width == 50:
                 fields = ["relative_drain_pct", "scenario_low_pct", "scenario_high_pct",
                           "no_dips_pct", "no_partial_pct", "without_cache_reads_pct"]
                 values = (*compare(parts), compare(parts, skip=8)[0], compare(parts, skip=1)[0],
                           compare(parts, cached=False)[0])
                 for name, value in zip(fields, values):
-                    check(rows[1], name, value, F(1, 10**7))
+                    check(rows[1], name, value, 0 if precise else F(1, 10**7))
         cycles += 1
     return cycles
 
@@ -119,18 +169,24 @@ def verify(hours, bands):
 def check_codex_logs(hours, root):
     """Optional slower pass over the original JSONL, independent of the native binary cache."""
     groups = {}
+    readings = set()
+    read = binary64 if "prior_peak_pp" in hours[0] else lambda p: F(str(p))
     window = 10080 if "weekly_start" in hours[0] else 300
     for folder in ("sessions", "archived_sessions"):
         for path in (root / folder).rglob("*.jsonl"):
             if path.is_symlink() or not path.is_file():
                 continue
             previous = 0
+            model = "Unknown"
             with path.open("rb") as f:
                 for line in f:
-                    if b'"token_count"' not in line or not line.endswith(b"\n"):
+                    if not line.endswith(b"\n") or (b'"token_count"' not in line and b'"turn_context"' not in line):
                         continue
                     event = json.loads(line)
                     body = event.get("payload") or {}
+                    if event.get("type") == "turn_context":
+                        model = body.get("model") or "Unknown"
+                        continue
                     if event.get("type") != "event_msg" or body.get("type") != "token_count":
                         continue
                     when = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
@@ -142,22 +198,27 @@ def check_codex_logs(hours, root):
                         usage = {}
                     previous = cumulative or previous
                     limits = body.get("rate_limits") or {}
-                    percent = None
                     if limits.get("limit_id") in (None, "codex"):
                         for slot in ("primary", "secondary"):
                             limit = limits.get(slot) or {}
                             if limit.get("window_minutes") == window:
                                 percent = limit.get("used_percent")
-                    groups.setdefault(ms // 3600000, []).append(
-                        (ms, usage.get("total_tokens", 0), usage.get("cached_input_tokens", 0),
-                         usage.get("output_tokens", 0), percent))
+                                if percent is not None:
+                                    readings.add((ms, read(percent)))
+                    # All copies can supply endpoints. Only one contributes
+                    # tokens for the same time, model and nonzero counter.
+                    group = groups.setdefault(ms // 3600000, {})
+                    key = (ms, body.get("model") or model, cumulative) if cumulative else len(group)
+                    total = usage.get("total_tokens", 0)
+                    if key not in group or group[key][1] < total:
+                        group[key] = (ms, total, usage.get("cached_input_tokens", 0),
+                                      usage.get("output_tokens", 0))
     complete = checked = 0
-    readings = {(ms, F(str(p))) for data in groups.values() for ms, _, _, _, p in data if p is not None}
     for row in hours:
         hour = int(row["hour_utc"])
         if hour >= int(time.time()) // 3600:
             continue
-        events = groups.get(hour, [])
+        events = groups.get(hour, {}).values()
         require(sum(x[1] for x in events) == int(row["total"]), f"Raw token mismatch at {hour}")
         complete += 1
         if row["tokens"]:

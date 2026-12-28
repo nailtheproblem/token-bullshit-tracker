@@ -135,6 +135,31 @@ static void codex(void) {
     check(b[0].origin == OriginScheduled && b[1].origin == OriginScheduled);
     ActivePage page = activePage(after[@""], after[@""], 0, NO);
     check(page.count == 2 && page.resetCounts[0] == 1 && page.resetCounts[1] == 1);
+
+    // Turn and speed state span a read, an append, an accumulator eviction
+    // and an on-disk resume. An unrelated later task must start unresolved.
+    check(unlink(file.fileSystemRepresentation) == 0);
+    NSString * (^sample)(int) = ^NSString *(int i) {
+        NSString *row = [event(i, 3 * i, 100) stringByReplacingOccurrencesOfString:@"model-0"
+                                                                        withString:@"gpt-6.3-astra"];
+        return [row stringByReplacingOccurrencesOfString:@"\"rate_limits\":{"
+                                              withString:@"\"rate_limits\":{\"plan_type\":\"pro\","];
+    };
+    append(file, @"{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6.3-astra\","
+                  "\"service_tier\":\"priority\"}}\n");
+    append(file, sample(1));
+    verify(Codex, NO, 100, -1);
+    n = append(file, sample(2));
+    Reports *fast = verify(Codex, NO, 200, n);
+    const Hour *known = [fast[@""] bytes];
+    check(known->speed.fast.total == 100 && known->speed.fast.cached == 3 &&
+          known->speed.fast.output == 2 && !known->speed.unknown);
+    n = append(file, @"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n");
+    n += append(file, sample(3));
+    Reports *ended = verify(Codex, NO, 300, n);
+    const Hour *combined = [ended[@""] bytes];
+    check(combined->speed.fast.total == 100 && combined->speed.unknown == 100);
+    check(known->speed.fast.total == 100 && !known->speed.unknown);
 }
 static void claude(void) {
     NSString *dir = [claudeHome() stringByAppendingPathComponent:@"projects"];
@@ -168,8 +193,16 @@ static void claude(void) {
 }
 int main(void) {
     @autoreleasepool {
-        check(getenv("TBT_TEST_ROOT") && [codexHome() isEqual:claudeHome()] &&
-              [codexHome() isEqual:[NSString stringWithUTF8String:getenv("TBT_TEST_ROOT")]]);
+        NSDictionary *env = NSProcessInfo.processInfo.environment;
+        NSString *root = env[@"TBT_TEST_ROOT"];
+        // Keep the isolation guard active even if assertions are disabled.
+        if (!root.length || ![root isEqual:env[@"CODEX_HOME"]] || ![root isEqual:env[@"CLAUDE_CONFIG_DIR"]] ||
+            ![[root stringByAppendingPathComponent:@"cache"] isEqual:env[@"TBT_CACHE"]] ||
+            ![[root stringByAppendingPathComponent:@"provider"] isEqual:env[@"TBT_PROVIDER_LOGS"]] ||
+            ![env[@"TBT_RESET_FEED"] isEqual:@"off"] || ![env[@"TBT_CODEX"] isEqual:@"off"] ||
+            ![env[@"TBT_AGY"] isEqual:@"off"] || ![env[@"TBT_SPEED_METADATA"] isEqual:@"off"])
+            return 2;
+        check([codexHome() isEqual:root] && [claudeHome() isEqual:root]);
         check(timestamp(@"2000-02-29T23:59:59.009Z") == 951868799009LL);
         check(timestamp(@"2100-02-29T00:00:00Z") == 0);
         check(timestamp(@"2026-01-01T00:00:00Zjunk") == 0);

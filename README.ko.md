@@ -60,7 +60,7 @@ open "$HOME/Applications/Token BS Tracker.app"
 
 **1–6**으로 시간별 사용량, 모델, Bullshit Index, 리셋 기록, 사용 추세, T3 요약을 엽니다. **Tab**으로 서비스를 바꾸고 **?**로 단축키를 확인하세요. **q**로 종료합니다. 대시보드는 네트워크 연결 없이 저장된 한도 기록을 읽고 화면에서 바뀐 행만 다시 그립니다.
 
-텍스트 감시는 `tbt --watch`, CSV 출력은 `tbt`를 사용하세요. `tbt --version`으로 **1.9.0 (빌드 11)**인지 확인하세요. `tbt`를 별도로 설치했다면 앱과 함께 업데이트하세요.
+텍스트 감시는 `tbt --watch`, CSV 출력은 `tbt`를 사용하세요. `tbt --version`으로 설치 버전을 확인하세요. Codex 속도별 보정은 **1.10.0**부터 지원합니다. `tbt`를 별도로 설치했다면 앱과 함께 업데이트하세요.
 
 [전체 명령어](docs/guide.md#terminal) · [성능 측정](docs/benchmarks.md) · [설치 없이 빌드하기](docs/guide.md#build-from-source) · [삭제하기](docs/guide.md#uninstall)
 
@@ -80,11 +80,13 @@ open "$HOME/Applications/Token BS Tracker.app"
 
 같은 서비스와 한도, 같은 모델을 쓴 지난 28일 기록에서 캐시와 출력 비중이 비슷한 시간을 찾습니다. 계기판 옆에는 실제 차감량과 예상 차감량을 함께 표시합니다. 비교할 기록이 부족하면 **Unrated**로 남겨 둡니다. **0점**은 표본이 충분했고 실제 차감량이 예상 범위를 넘지 않았다는 뜻입니다.
 
+Codex는 평가 기간과 과거 기록 양쪽의 속도를 반영합니다. Standard에서 4%p를 쓰던 작업이라면 [Fast의 기본 제공 한도 배수](https://learn.chatgpt.com/docs/pricing#speed-multipliers)가 2배인 모델에서 예상 차감량은 8%p입니다. **Tokens per 1%**에는 실제 관측값을 그대로 씁니다. 요청한 속도와 실제 적용 속도는 다를 수 있습니다. 속도를 확인할 수 없는 시간은 점수 계산에서 제외합니다.
+
 [계기판 읽는 법](docs/guide.md#bullshit-index) · [산식과 표본 기준](docs/measurement.md#bullshit-index) · [독립 검증 코드](tools/verify_index.py)
 
 ![5단계 계기판과 일별 지수, 반올림에 따른 점수 범위, 모델별 기준값](docs/index.png)
 
-<p align="center"><sub>예시 데이터 · 예상 13.02%p, 실제 26.00%p 차감</sub></p>
+<p align="center"><sub>예시 데이터 · 예상 10.90%p, 실제 23.00%p 차감</sub></p>
 
 ## 주간·월간 사용량
 
@@ -129,7 +131,7 @@ open "$HOME/Applications/Token BS Tracker.app"
 
 ## 개인정보
 
-앱은 FSEvents로 파일 변경을 감지하고 지난번에 읽은 위치부터 이어서 읽습니다. 프롬프트와 답변은 캐시에 저장하지 않습니다. 과거 기록은 추세 화면을 열 때 집계하고 다음부터는 저장해 둔 인덱스를 재사용합니다. 별도 서버나 사용 통계 수집, 로그인 시 자동 실행 기능은 없습니다.
+앱은 FSEvents로 파일 변경을 감지하고 지난번에 읽은 위치부터 이어서 읽습니다. 프롬프트와 답변, Codex 턴의 원본 식별자는 캐시에 저장하지 않습니다. 속도 정보가 없으면 이 Mac의 T3 요청 설정과 Codex 진단 태그를 읽습니다. `TBT_SPEED_METADATA=off`를 설정하면 [두 보조 기록](docs/guide.md#local-data)을 읽지 않습니다. 과거 기록은 추세 화면을 열 때 집계하고 다음부터는 저장해 둔 인덱스를 재사용합니다. 별도 서버나 사용 통계 수집, 로그인 시 자동 실행 기능은 없습니다.
 
 앱과 `--watch` 모드는 리셋 원인을 추정할 때 Codex 리셋권 잔여 수량과 [Codex Resets](https://codex-resets.com/)의 공개 공지를 조회합니다. 리셋권을 사용하거나 공지 사이트에 사용 기록을 보내는 일은 없습니다. Gemini 한도는 `agy usage --json`으로 조회합니다. [네트워크 설정](docs/guide.md#network-settings)
 

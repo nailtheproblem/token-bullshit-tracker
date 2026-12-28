@@ -1,10 +1,10 @@
 CC = xcrun clang
 JSON_FLAGS = -DYYJSON_DISABLE_WRITER=1 -DYYJSON_DISABLE_UTILS=1 -DYYJSON_DISABLE_NON_STANDARD=1 -DYYJSON_DISABLE_FILE=1
 FLAGS = $(JSON_FLAGS) -O3 -fobjc-arc -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=12.0
-CORE = src/LiveLogs.m src/LogParser.m src/BullshitIndex.m src/History.m src/Trends.m src/Curve.m src/CodexResets.m src/Providers.m src/Reset.m src/Usage.m src/Watch.m src/T3.m
+CORE = src/LiveLogs.m src/LogParser.m src/CodexSpeed.m src/BullshitIndex.m src/History.m src/Trends.m src/Curve.m src/CodexResets.m src/Providers.m src/Reset.m src/Usage.m src/Watch.m src/T3.m
 CLI = src/CLI.m src/Terminal.m src/TerminalView.m
 GUI = src/App.m src/Dashboard.m src/TrendView.m src/ScoreView.m
-HEADERS = src/LiveLogs.h src/ScoreView.h src/BullshitIndex.h src/Drawing.h src/TrendView.h src/History.h src/Trends.h src/LogReader.h src/Providers.h src/CodexResets.h src/Curve.h src/Dashboard.h src/Style.h src/Usage.h
+HEADERS = src/LiveLogs.h src/ScoreView.h src/BullshitIndex.h src/Drawing.h src/TrendView.h src/History.h src/Trends.h src/LogReader.h src/Providers.h src/CodexSpeed.h src/CodexResets.h src/Curve.h src/Dashboard.h src/Style.h src/Usage.h
 APP = Token BS Tracker.app
 APPDIR = $(HOME)/Applications
 BINDIR = $(HOME)/.local/bin
@@ -22,7 +22,7 @@ build/yyjson.o build/universal/yyjson.o: vendor/yyjson/yyjson.c vendor/yyjson/yy
 	$(CC) $(JSON_FLAGS) -O3 -mmacosx-version-min=12.0 $(ARCH_FLAGS) -c $< -o $@
 
 build/universal/Tracker build/universal/tbt: build/universal/yyjson.o
-build/tbt build/Tracker preview build/check-hours build/check-trends build/check-index build/check-live: build/yyjson.o
+build/tbt build/Tracker preview build/check-hours build/check-trends build/check-index build/check-live build/live-probe: build/yyjson.o
 
 build/tbt build/universal/tbt: $(CORE) $(HEADERS) $(CLI) src/Terminal.h Makefile | build
 	mkdir -p $(@D)
@@ -73,12 +73,17 @@ build/check-index: tests/Index.m $(CORE) $(HEADERS) Makefile | build
 build/check-live: tests/Live.m $(CORE) $(HEADERS) Makefile | build
 	$(CC) $(FLAGS) -framework Foundation -framework CoreServices -lsqlite3 $(CORE) tests/Live.m build/yyjson.o -o $@
 
-test: build/tbt build/check-hours build/check-trends build/check-index build/check-live
+build/live-probe: tests/LiveProbe.m $(CORE) $(HEADERS) Makefile | build
+	$(CC) $(FLAGS) -framework Foundation -framework CoreServices -lsqlite3 $(CORE) tests/LiveProbe.m build/yyjson.o -o $@
+
+test: build/tbt build/check-hours build/check-trends build/check-index build/check-live build/live-probe
 	./build/check-hours
 	./build/check-trends
 	./build/check-index
 	bash tests/live.sh
 	python3 tests/test.py
+	python3 -B tests/test_speed.py
+	python3 -B tests/test_resets.py
 	python3 -B tests/test_terminal.py
 
 clean:

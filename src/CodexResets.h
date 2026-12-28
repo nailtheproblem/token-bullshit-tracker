@@ -7,6 +7,7 @@ BOOL syncCodexCredits(void);
 NSArray *resetAnnouncements(NSDictionary *feed);
 BOOL syncAnnouncements(void);
 void monitorCodexCredits(ScanStats stats, dispatch_block_t updated);
+NSData *codexOriginVersion(void);
 void applyCodexOrigins(NSMutableData *rows, BOOL five, ScanStats *stats);
 BOOL saveCodexOrigin(Count at, BOOL five, ResetOrigin origin);
 NSString *originTitle(ResetOrigin origin);

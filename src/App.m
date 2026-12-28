@@ -27,7 +27,7 @@
 @property NSDictionary *summary;
 @property NSArray<Control *> *tabs;
 @property Reports *reports;
-@property Count anchorDay;
+@property Count anchorDay, codexScanHour;
 @property NSString *model;
 @end
 @implementation Controller
@@ -96,8 +96,11 @@
 - (void)refreshAction {
     if (_view.mode == TrendsMode)
         [self loadHistory];
-    else
+    else {
+        if (_view.source == Codex)
+            refreshCodexSpeeds();
         [self refresh];
+    }
 }
 - (void)layoutTrends {
     TrendState *t = _view.trend;
@@ -485,6 +488,8 @@
     _busy = YES;
     _view.loading = YES;
     Provider source = _view.source;
+    if (source == Codex)
+        _codexScanHour = time(NULL) / 3600;
     BOOL five = _view.five;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
@@ -999,6 +1004,9 @@
                                           if (self.view.mode == TrendsMode &&
                                               self.view.trend.readHour != time(NULL) / 3600)
                                               [self loadHistory];
+                                          if (self.view.source == Codex &&
+                                              self.codexScanHour != time(NULL) / 3600)
+                                              [self refresh];
                                           [self layout];
                                           if (self.view.source == Codex)
                                               monitorCodexCredits(self.view.stats, ^{

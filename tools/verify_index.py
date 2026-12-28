@@ -12,6 +12,10 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def binary64(value):
+    return F.from_float(float(value))
+
+
 def match(row, key, expected):
     actual = row[key]
     if expected is None:
@@ -32,10 +36,63 @@ def metadata(row):
     return tuple(row[k] for k in ("provider", "window", "model_filter", "closed_before_hour_utc", "source_error"))
 
 
+FAST_2 = {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"}
+FAST_25 = {"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"}
+ULTRA = {"gpt-6.2-astra": 6, "gpt-6.2-sol": 6, "gpt-6-astra": 8, "gpt-6.1-sol": 8}
+PLANS = {"pro", "plus", "business", "enterprise", "edu", "free", "go"}
+SPEED_COUNTS = ("fast_tokens", "ultrafast_tokens", "unknown_speed_tokens", "requested_speed_tokens")
+
+
+def read_speed(r, tokens, cache, output):
+    # A v1.9 export has no speed data and used the endpoint difference for the index.
+    plan, model = r.get("quota_plan", ""), r["model"]
+    r.update(group=(model, plan), adjusted=[], blocked=False)
+    if "quota_plan" not in r:
+        return
+    fast, ultra, unknown, requested = (int(r[k]) for k in SPEED_COUNTS)
+    require(0 <= unknown <= tokens and 0 <= requested <= tokens - unknown and
+            fast + ultra + unknown <= tokens, "Invalid speed totals")
+    codex = r["provider"] == "Codex" and tokens
+    require(plan in PLANS | {"mixed", "other", "unknown"} if codex else
+            not plan and not (fast or ultra or unknown or requested), "Incorrect plan or provider")
+    r["blocked"] = bool(unknown or plan == "mixed")
+    remaining = [tokens - cache - output, cache, output]
+    for key, total in (("fast", fast), ("ultrafast", ultra)):
+        c, o = int(r[key + "_cached"]), int(r[key + "_output"])
+        counts = total - c - o, c, o
+        require(all(0 <= n <= limit for n, limit in zip(counts, remaining)), "Invalid speed components")
+        remaining = [a - b for a, b in zip(remaining, counts)]
+        if not total or not model or r["blocked"]:
+            continue
+        require(plan in PLANS, "Unknown plan for accelerated usage")
+        if key == "fast":
+            require(model in FAST_2 | FAST_25, "Unknown Fast rate")
+            factor = 2 if model in FAST_2 else F(5, 2)
+            if plan == "business" and int(r["hour_utc"]) * 3600 < 1798761600:
+                factor = 1
+        else:
+            require(model in ULTRA and plan in {"pro", "enterprise", "edu"}, "Unknown Ultrafast rate")
+            factor = ULTRA[model]
+        r["adjusted"].append((factor - 1, counts))
+
+
+def volume(records, exclude_cache=False):
+    if not records:
+        return F()
+    w = 10 if records[0]["model"].startswith("gpt-6-") else 20
+    def weight(i, c, o):
+        return i * w + (0 if exclude_cache else c) + o * w * 5
+    base = sum(weight(h["t"] - h["c"] - h["o"], h["c"], h["o"]) for h in records)
+    premium = sum(k * weight(*counts) for h in records for k, counts in h["adjusted"])
+    tokens = sum(h["t"] - (h["c"] if exclude_cache else 0) for h in records)
+    return tokens * F(base + premium, base) if base else F()
+
+
 def read_hours(records, meta):
     days = defaultdict(list)
     previous = -1
-    for r in records:
+    for source in records:
+        r = dict(source)
         require(metadata(r) == meta, "Source, selection or hour cutoff differs between files")
         hour = int(r["hour_utc"])
         require(previous < hour < int(meta[3]), "Duplicate, unordered or open hour")
@@ -43,7 +100,10 @@ def read_hours(records, meta):
         day = (hour + 9) // 24
         expect = dt.date(1970, 1, 1) + dt.timedelta(days=day)
         require(r["day_kst"] == expect.isoformat(), "KST day mismatch")
-        first, last = F(r["first_pp"]), F(r["last_pp"])
+        # Recover the native 17-digit endpoints before subtracting. A small
+        # decimal conversion error is amplified by tokens per percentage.
+        reading = binary64 if "quota_plan" in r else F
+        first, last = reading(r["first_pp"]), reading(r["last_pp"])
         mask = int(r["flags_mask"])
         valid = 0 <= first < 100 and first <= last <= 100 and not (mask & ~(1 | 8 | 64))
         raw, unpaired = int(r["raw_tokens"]), int(r["unpaired"])
@@ -52,12 +112,15 @@ def read_hours(records, meta):
         cache, output = int(r["matched_cached"]), int(r["matched_output"])
         require(raw > 0 and 0 <= cache <= tokens and 0 <= output <= tokens - cache,
                 "Inconsistent counters")
-        peak = F(r.get("prior_peak_pp", "0"))
+        peak = reading(r.get("prior_peak_pp", "0"))
         require(0 <= peak <= 100, "Invalid previous quota peak")
-        r.update(t=tokens, c=cache, o=output, p=last - first, day=day, dip=bool(mask & 8),
-                 measured_change=max(F(), last - max(first, peak)),
-                 usable=tokens and r["model"] not in ("", "Unknown") and
-                 0 < int(r["start_ms"]) < int(r["end_ms"]))
+        read_speed(r, tokens, cache, output)
+        change = reading(max(F(), last - max(first, peak)))
+        aligned = bool(tokens and r["model"] not in ("", "Unknown") and
+                       0 < int(r["start_ms"]) < int(r["end_ms"]))
+        r.update(t=tokens, c=cache, o=output, p=change if "quota_plan" in r else last - first,
+                 day=day, dip=bool(mask & 8), measured_change=change,
+                 usable=aligned and not r["blocked"], skipped=aligned and r["blocked"])
         days[day].append(r)
     return days
 
@@ -96,11 +159,10 @@ def level(value):
 def expected(pairs, skip=None, clean=False, exclude_cache=False):
     total = actual = F(0)
     for work, past in pairs:
-        t, c, _, p, _ = pool([h for h in work if not clean or not h["dip"]])
-        u, k, _, q, _ = pool([h for h in past if h["day"] != skip and (not clean or not h["dip"])])
-        if exclude_cache:
-            t -= c
-            u -= k
+        a = [h for h in work if not clean or not h["dip"]]
+        b = [h for h in past if h["day"] != skip and (not clean or not h["dip"])]
+        p, q = pool(a)[3], pool(b)[3]
+        t, u = volume(a, exclude_cache), volume(b, exclude_cache)
         if not t or not u or (clean and not q):
             return None, None
         total += F(t, u) * q
@@ -125,12 +187,12 @@ def verify(scores, records):
             match(row, "hour_utc", str(hour))
             match(row, "hour_kst", f"{(hour + 9) % 24:02d}:00")
         match(row, "to_date", int(not hourly and day == (int(meta[3]) + 9) // 24))
-        models = {r["model"] for r in work if r["usable"]}
+        models = {r["group"] for r in work if r["usable"]}
         pairs = []
         for model in models:
-            target = [r for r in work if r["model"] == model and r["usable"]]
+            target = [r for r in work if r["group"] == model and r["usable"]]
             prior = [r for i in range(day - 28, day) for r in days.get(i, ())
-                     if r["usable"] and r["model"] == model]
+                     if r["usable"] and r["group"] == model]
             ref = peers(target, prior)
             if len(ref) >= 12 and len({h["day"] for h in ref}) >= 3 and pool(ref)[3] + GATE_EPSILON >= 5:
                 pairs.append((target, ref))
@@ -150,8 +212,18 @@ def verify(scores, records):
             match(row, "measured_pp", points if measured else None)
             rate = raw / points if points and not int(meta[4]) else None
             match(row, "tokens_per_1pct", rate)
+        skipped = sum(h["skipped"] for h in work)
+        require(("fast_tokens" in row) == ("quota_plan" in work[0]), "Mismatched export versions")
+        if "fast_tokens" in row:
+            for key in SPEED_COUNTS:
+                match(row, key, sum(int(h[key]) for h in measured))
+            match(row, "speed_excluded_hours", skipped)
+            for key, subset in (("accelerated_scored_tokens", chosen), ("accelerated_reference_tokens", prior)):
+                match(row, key, sum(int(h["fast_tokens"]) + int(h["ultrafast_tokens"]) for h in subset))
+            match(row, "requested_reference_tokens", sum(int(h["requested_speed_tokens"]) for h in prior))
         share = F(100 * tokens, raw)
         status = ("Incomplete source data" if int(meta[4]) else
+                  "Unknown speed or mixed plans" if not models and skipped else
                   "No aligned single-model hours" if not models else
                   "Limited reference history" if not pairs else
                   "Fewer than 3 matched hours" if not hourly and len(chosen) < 3 else
@@ -180,7 +252,7 @@ def verify(scores, records):
                 t, _, _, p, r = pool(target)
                 u, _, _, q, s = pool(ref)
                 a += max(0, p + sign * r)
-                b += F(t, u) * max(0, q - sign * s)
+                b += volume(target) / volume(ref) * max(0, q - sign * s)
             bound = score(a, b)
             match(row, key, bound)
             if sign < 0:

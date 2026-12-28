@@ -1,8 +1,10 @@
 #import "CodexResets.h"
 #import "Providers.h"
 #import <CommonCrypto/CommonDigest.h>
+#include <errno.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 NSString *originTitle(ResetOrigin o) {
@@ -59,6 +61,35 @@ NSString *originEvidence(ResetOrigin o) {
 static NSString *const postsName = @"codex-reset-posts.json";
 static NSString *const historyName = @"codex-reset-credits.json";
 static NSString *const labelsName = @"codex-reset-labels.json";
+static NSString *const supplementName = @"codex-reset-supplement.json";
+
+// Keep only the identity of the four inputs, never thousands of decoded
+// credit records. Detect both atomic replacement and in-place changes.
+NSData *codexOriginVersion(void) {
+    NSString *names[] = {historyName, postsName, supplementName, labelsName};
+    struct {
+        Count device, inode, size, modified, modifiedNS, changed, changedNS;
+    } versions[sizeof names / sizeof names[0]] = {0};
+    for (NSUInteger i = 0; i < sizeof names / sizeof names[0]; i++) {
+        NSString *file = [cachePath() stringByAppendingPathComponent:names[i]];
+        struct stat s;
+        if (stat(file.fileSystemRepresentation, &s)) {
+            if (errno != ENOENT)
+                return nil;
+            continue;
+        }
+        if (!S_ISREG(s.st_mode))
+            return nil;
+        versions[i] = (typeof(versions[i])){s.st_dev,
+                                            (Count)s.st_ino,
+                                            s.st_size,
+                                            s.st_mtimespec.tv_sec,
+                                            s.st_mtimespec.tv_nsec,
+                                            s.st_ctimespec.tv_sec,
+                                            s.st_ctimespec.tv_nsec};
+    }
+    return [NSData dataWithBytes:versions length:sizeof versions];
+}
 static NSDictionary *dict(id obj) {
     return [obj isKindOfClass:NSDictionary.class] ? obj : nil;
 }
@@ -276,7 +307,7 @@ void applyCodexOrigins(NSMutableData *rows, BOOL five, ScanStats *stats) {
     stats->creditWeekly = num(last[@"weekly"]).longLongValue;
     stats->creditShort = num(last[@"5h"]).longLongValue;
     NSArray *posts = load(postsName, NSArray.class);
-    NSArray *extra = load(@"codex-reset-supplement.json", NSArray.class);
+    NSArray *extra = load(supplementName, NSArray.class);
     if (extra.count)
         posts = [(posts ?: @[]) arrayByAddingObjectsFromArray:extra];
     NSDictionary *labels = load(labelsName, NSDictionary.class);
@@ -284,8 +315,16 @@ void applyCodexOrigins(NSMutableData *rows, BOOL five, ScanStats *stats) {
     NSUInteger j = 0;
     for (NSUInteger i = 0; i < rows.length / sizeof(Hour); i++) {
         Hour *h = &data[i];
-        if (!h->boundary || !h->estimated)
+        if (!h->boundary)
             continue;
+        // Rows may already carry a previous annotation. A removed label or
+        // post must disappear even if no new log line was appended.
+        h->postTime = h->postID = 0;
+        h->staged = h->noManual = NO;
+        if (!h->estimated) {
+            h->origin = OriginScheduled;
+            continue;
+        }
         ResetOrigin saved = num(labels[labelKey(h->boundary, five)]).intValue;
         h->noManual = saved == OriginNoManual;
         h->origin = manual(saved) && !h->noManual ? saved : OriginUnknown;
@@ -336,7 +375,7 @@ static NSDictionary *readCredits(void) {
                            [task terminate];
                    });
     NSString *request = @"{\"method\":\"initialize\",\"id\":0,\"params\":{\"clientInfo\":{\"name\":"
-                        @"\"tbt\",\"title\":\"Token BS Tracker\",\"version\":\"1.9.0\"}}}\n"
+                        @"\"tbt\",\"title\":\"Token BS Tracker\",\"version\":\"1.10.0\"}}}\n"
                          "{\"method\":\"initialized\"}\n"
                          "{\"method\":\"account/rateLimits/"
                          "read\",\"id\":1,\"params\":{\"excludeResetCreditDetails\":false}}\n";

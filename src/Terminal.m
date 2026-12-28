@@ -231,6 +231,8 @@ static void key(int ch) {
         provider(-1);
         break;
     case 'r':
+        if (view.provider == Codex)
+            refreshCodexSpeeds();
         invalidate();
         break;
     case 'g':
@@ -439,7 +441,7 @@ int runTerminal(Provider p, BOOL five, NSString *model) {
     }));
     dispatch_source_t clock = observe(DISPATCH_SOURCE_TYPE_TIMER, 0, ^{
         dirty[Calendar] = YES;
-        if (view.provider == Claude)
+        if (view.provider == Claude || view.provider == Codex)
             dirty[Live] = YES;
         load();
         render(NO);

@@ -1,4 +1,5 @@
 #import "ScoreView.h"
+#import "CodexSpeed.h"
 #import "Drawing.h"
 
 enum {
@@ -134,12 +135,18 @@ static void drawSummary(Dashboard *view, ScorePeriod *d) {
         label(@"Each model needs 12 comparable hours on at least 3 prior days", 411, 196, 477, 13, Muted,
               NO, NO);
         label(@"and at least 5 pp of reported usage in that reference.", 411, 218, 477, 13, Muted, NO, NO);
-        label(@"Only completed hours with one known model qualify.", 411, 266, 475, 13, Muted, NO, NO);
+        label(d.speedSkipped ? fmt(@"%d h excluded for unknown speed or mixed plans.", d.speedSkipped)
+                             : @"Only completed hours with one known model qualify.",
+              411, 266, 475, 13, Muted, NO, NO);
         return;
     }
-    label(fmt(@"%@ matched tokens   ·   %d model%@", number(d.tokens), d.supportedModels,
-              d.supportedModels == 1 ? @"" : @"s"),
-          411, 136, 476, 13, Muted, NO, NO);
+    NSString *basis = d.requestedTarget || d.requestedReference ? @"Adjusted for requested speed"
+                                                                : @"Adjusted for reported speed";
+    if (!d.acceleratedTarget && !d.acceleratedReference)
+        basis = fmt(@"%d model%@ compared", d.supportedModels, d.supportedModels == 1 ? @"" : @"s");
+    label(fmt(@"%@ matched tokens   ·   %@%@", shortNumber(d.tokens), basis,
+              d.speedSkipped ? fmt(@"   ·   %d h excluded", d.speedSkipped) : @""),
+          411, 136, 479, 13, Muted, NO, NO);
     double peak = MAX(d.actual, d.expected);
     for (int i = 0; i < 2; i++) {
         CGFloat y = 173 + i * 48;
@@ -190,13 +197,6 @@ static int hoveredPeriod(Dashboard *view, NSPoint p) {
     if (!n || !NSPointInRect(p, historyRect(view)))
         return -1;
     return columnIndex(view, MIN(n - 1, (int)((p.x - ScoreBarsX) * n / ScoreBarsW)));
-}
-static NSString *rateNumber(double value, BOOL compact) {
-    if (!isfinite(value))
-        return @"—";
-    if (value >= (compact ? 1e12 : 1e15))
-        return fmt(@"%.2g", value);
-    return compact ? shortNumber(llround(value)) : number(llround(value));
 }
 static NSString *quotaUsed(ScorePeriod *d) {
     if (!d.measured.hours || d.status == SourceFailure)
@@ -294,7 +294,13 @@ static void drawRateSummary(Dashboard *v, ScorePeriod *d) {
     label(d ? number(d.raw) : @"—", 356, 119, 266, d.raw >= 1e12 ? 21 : 29, Ink, YES, NO);
     NSString *coverage =
         !d.raw || v.failed ? @"—" : fmt(@"%.1f%% covered by readings", 100. * d.measured.tokens / d.raw);
-    label(coverage, 356, 166, 263, 13, partial ? Amber : Muted, NO, NO);
+    NSString *mix = speedSummary(d);
+    if (mix.length && (d.fast || d.ultra))
+        coverage = fmt(@"%.1f%% covered   ·   %@ speeds", 100. * d.measured.tokens / d.raw,
+                       d.speedRequested ? @"Requested" : @"Reported");
+    label(coverage, 356, mix.length ? 155 : 166, 263, 13, partial ? Amber : Muted, NO, NO);
+    if (mix.length)
+        label(mix, 356, 175, 268, 11.5, d.speedUnknown ? Amber : Muted, NO, NO);
     label(@"Measured quota used", 658, 99, 236, 14, Ink, YES, NO);
     label(quotaUsed(d), 658, 119, 236, 29, Ink, YES, NO);
     NSString *scope = v.five ? @"5-hour quota" : @"Weekly quota";
@@ -418,12 +424,12 @@ static void drawMatches(ScorePeriod *d, Dashboard *view) {
     label(@"Model", 47, y, 223, 12, Muted, YES, NO);
     label(@"Target tokens", 265, y, 120, 12, Muted, YES, YES);
     label(@"Prior hours", 391, y, 100, 12, Muted, YES, YES);
-    label(@"Prior pp / 1M", 497, y, 116, 12, Muted, YES, YES);
+    label(@"Expected pp / 1M", 497, y, 116, 12, Muted, YES, YES);
     label(@"Expected", 621, y, 125, 12, Muted, YES, YES);
     label(@"Observed", 758, y, 125, 12, Muted, YES, YES);
     if (!d.matches.count)
-        label(@"No aligned hours with a known model", 47, MatchesY + MatchHead + 11, 630, 13, Muted, NO,
-              NO);
+        label(d.speedSkipped ? scoreReason(MissingSpeed) : @"No aligned hours with a known model", 47,
+              MatchesY + MatchHead + 11, 630, 13, Muted, NO, NO);
     int hover = matchAt(d, view.scorePointer);
     for (NSUInteger i = 0; i < d.matches.count; i++) {
         ScoreMatch *m = d.matches[i];
@@ -432,12 +438,18 @@ static void drawMatches(ScorePeriod *d, Dashboard *view) {
         if (hover == (int)i)
             rounded(NSMakeRect(39, y + 1, 866, MatchRow - 1), 8, White(.05), nil);
         label(m.model, 47, y + 8, 215, 13, Ink, YES, NO);
-        label(m.supported ? fmt(@"%d reference days", m.reference.days) : @"Insufficient history", 47,
-              y + 26, 222, 11.5, m.supported ? Muted : Amber, NO, NO);
+        NSString *detail =
+            m.supported ? fmt(@"%d reference days", m.reference.days) : @"Insufficient history";
+        if (view.scores.provider == Codex)
+            detail = fmt(@"%@   ·   %@", planLabel(m.plan).capitalizedString, detail);
+        if (m.supported && (m.target.accelerated || m.reference.accelerated))
+            detail = fmt(@"%@   ·   %d days   ·   %.2f× speed adj.", planLabel(m.plan).capitalizedString,
+                         m.reference.days, m.speedAdjustment);
+        label(detail, 47, y + 26, 222, 11.5, m.supported ? Muted : Amber, NO, NO);
         label(shortNumber(m.target.tokens), 265, y + 17, 120, 13, Ink, YES, YES);
         label(number(m.reference.hours), 391, y + 17, 100, 13, Muted, NO, YES);
-        label(m.supported ? fmt(@"%.4f", m.reference.points * 1e6 / m.reference.tokens) : @"—", 497, y + 17,
-              116, 13, Muted, NO, YES);
+        label(m.supported ? fmt(@"%.4f", m.expected * 1e6 / m.target.tokens) : @"—", 497, y + 17, 116, 13,
+              Muted, NO, YES);
         label(m.supported ? fmt(@"%.2f pp", m.expected) : @"—", 621, y + 17, 125, 13, Violet, YES, YES);
         label(fmt(@"%.2f pp", m.target.points), 758, y + 17, 125, 13, Accent, YES, YES);
         glyph(@"chevron.right", 895, y + 25, 10, Muted);
@@ -453,15 +465,18 @@ static void drawMethod(ScorePeriod *d, BOOL hourly) {
         rounded(NSMakeRect(x, y + 53, 163, 5), 2.5, bandColor(i), nil);
         label(fmt(@"%d   %@", i * 20, scoreBand(i * 20)), x, y + 67, 163, 12, Muted, YES, NO);
     }
-    label(@"Expected usage applies each model’s historical rate to matched tokens with a similar cache and "
-          @"output mix.",
+    label(@"Expected usage compares similar cache and output shares by model. Codex also accounts for "
+          @"plan and speed in both periods.",
           47, y + 102, 849, 13, Muted, NO, NO);
     label(hourly ? @"An hour needs 50% coverage and 1 expected pp. Its reference needs 12 comparable hours across 3 prior days and 5 pp."
                  : @"Each model needs 12 prior hours across 3 days and 5 pp. Scoring requires 3 target hours, 50% "
                    @"coverage and 3 expected pp.",
           47, y + 126, 849, 13, Muted, NO, NO);
-    label(@"A score of 50 means twice the expected drain. Zero observed drain scores 0 when the sample "
-          @"qualifies.",
+    label(d.speedRequested || d.requestedReference
+              ? @"Some speeds come from request settings. The actual speed may differ. Unknown speeds "
+                @"exclude the entire hour."
+              : @"A score of 50 means twice the expected drain. Zero observed drain scores 0 when the "
+                @"sample qualifies.",
           47, y + 150, 849, 13, Muted, NO, NO);
     label(@"This local comparison cannot establish billing errors. Other devices and delayed readings can "
           @"affect the result.",

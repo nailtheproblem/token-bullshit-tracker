@@ -1,6 +1,7 @@
 // Render the actual view with deterministic synthetic rows. No local session access.
 #define PREVIEW
 #import "../src/App.m"
+#import "../src/CodexSpeed.h"
 
 static History *exampleHistory(Count now) {
     History *history = [History new];
@@ -68,12 +69,16 @@ static Reports *exampleScores(Count now) {
                 r.boundary = start * 3600;
             if (i == 19 && j == 6)
                 r.flags |= Gap;
+            r.speed.plan = PlanPro;
+            r.speed.requested = n;
+            if (j == 2 || j == 7)
+                r.speed.fast = (SpeedTokens){n, r.cached, r.output};
             used += points;
             [all appendBytes:&r length:sizeof r];
             [(j < 4 ? modelA : modelB) appendBytes:&r length:sizeof r];
         }
     }
-    return @{@"" : all, @"gpt-5.1-codex" : modelA, @"gpt-5-mini" : modelB};
+    return @{@"" : all, @"gpt-6.3-astra" : modelA, @"gpt-6.2-sol" : modelB};
 }
 
 static NSData *exampleSteps(NSData *all) {

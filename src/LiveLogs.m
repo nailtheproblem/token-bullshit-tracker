@@ -1,5 +1,6 @@
 #import "LiveLogs.h"
 #include <fcntl.h>
+#include <sys/clonefile.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -106,7 +107,9 @@ typedef struct {
     uint64_t version;
     Count signature;
 } Header;
-static const uint64_t format = 0x5442544c4f470001ULL;
+// v1.9 and earlier omitted tier and turn evidence. Rebuild the disposable
+// per-file cache once, including for files that have not grown since then.
+static const uint64_t format = 0x5442544c4f470002ULL;
 typedef struct {
     Count birth, mtime, size;
     NSUInteger end;
@@ -125,6 +128,42 @@ typedef struct {
 @implementation LiveFile
 @end
 
+// Keep the published cache immutable for concurrent CLI/app readers. On
+// clone-capable volumes, only the header and new events need dirty pages.
+// A racing publisher, unsupported volume or failed write falls back to the
+// ordinary full atomic write. Never append in place to a mapped cache.
+static NSData *publishAppend(NSString *path, NSData *cached, const Header *header, NSData *events) {
+    int source = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (source < 0)
+        return nil;
+    struct stat st;
+    Header prior;
+    NSString *temporary = [path stringByAppendingFormat:@".%@.tmp", NSUUID.UUID.UUIDString];
+    const char *tmp = temporary.fileSystemRepresentation;
+    BOOL cloned = !fstat(source, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)cached.length &&
+                  pread(source, &prior, sizeof prior, 0) == sizeof prior &&
+                  !memcmp(&prior, cached.bytes, sizeof prior) && !fclonefileat(source, AT_FDCWD, tmp, 0);
+    close(source);
+    if (!cloned)
+        return nil;
+    int fd = open(tmp, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+    BOOL ok = fd >= 0 && pwrite(fd, header, sizeof *header, 0) == sizeof *header;
+    if (ok && events.length)
+        ok = pwrite(fd, events.bytes, events.length, st.st_size) == (ssize_t)events.length;
+    if (fd >= 0 && close(fd))
+        ok = NO;
+    if (ok) {
+        NSData *mapped = [NSData dataWithContentsOfFile:temporary
+                                                options:NSDataReadingMappedAlways
+                                                  error:nil];
+        if (mapped && mapped.length == cached.length + events.length &&
+            !rename(tmp, path.fileSystemRepresentation))
+            return mapped;
+    }
+    unlink(tmp);
+    return nil;
+}
+
 static NSData *readFile(LiveFile *item, NSString *dir, LogBuffer **scratch) {
     LogCursor now = item->identity;
     NSUInteger *start = &item->start;
@@ -138,16 +177,6 @@ static NSData *readFile(LiveFile *item, NSString *dir, LogBuffer **scratch) {
     if (resume && h.cursor.size == now.size) {
         item->signature = h.signature;
         return cached;
-    }
-    // v1.7 used a bare LogCursor. Keep unchanged legacy files readable, but
-    // rebuild once on growth because the old cursor has no prefix signature.
-    if (cached.length >= sizeof(LogCursor) && (cached.length - sizeof(LogCursor)) % sizeof(Event) == 0) {
-        LogCursor legacy;
-        memcpy(&legacy, cached.bytes, sizeof legacy);
-        if (canResumeLog(legacy, now) && legacy.size == now.size) {
-            *start = sizeof legacy;
-            return cached;
-        }
     }
     int fd = open(item->filePath.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0)
@@ -164,7 +193,12 @@ static NSData *readFile(LiveFile *item, NSString *dir, LogBuffer **scratch) {
         item->resumedSize = h.cursor.size;
         item->resumedSignature = h.signature;
     }
-    NSMutableData *data = resume ? [cached mutableCopy] : [NSMutableData dataWithLength:sizeof h];
+    // For small caches a complete atomic write is cheaper than a second
+    // mapping. Larger appends parse only the suffix into writable memory.
+    BOOL delta = resume && cached.length >= 512 * 1024;
+    NSMutableData *data = delta    ? [NSMutableData data]
+                          : resume ? [cached mutableCopy]
+                                   : [NSMutableData dataWithLength:sizeof h];
     if (!resume)
         h = (Header){.version = format, .cursor = {.inode = now.inode, .birth = now.birth}};
     h.cursor.model[sizeof h.cursor.model - 1] = 0;
@@ -177,10 +211,18 @@ static NSData *readFile(LiveFile *item, NSString *dir, LogBuffer **scratch) {
     close(fd);
     if (!ok)
         return nil;
+    item->signature = h.signature;
+    if (delta) {
+        NSData *published = publishAppend(path, cached, &h, data);
+        if (published)
+            return published;
+        NSMutableData *full = [cached mutableCopy];
+        [full appendData:data];
+        data = full;
+    }
     memcpy(data.mutableBytes, &h, sizeof h);
     if (![data writeToFile:path atomically:YES])
         item->failed = YES;
-    item->signature = h.signature;
     return data;
 }
 

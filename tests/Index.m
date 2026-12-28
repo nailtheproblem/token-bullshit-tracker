@@ -1,4 +1,5 @@
 #import "../src/BullshitIndex.h"
+#import "../src/CodexSpeed.h"
 #include <assert.h>
 
 // UTC hour number corresponding to midnight in KST.
@@ -271,6 +272,42 @@ static void hourlyScoring(void) {
     h[13].unpaired = 1000;
     assert([hourlyReport(data, today + 2, NO) hoursForDay:0][0].status == ScoreReady);
 }
+static void speedRules(void) {
+    Count cutoff = timestamp(@"2027-01-01T00:00:00Z") / 3600000;
+    const char *slug = "gpt-6.3-astra";
+    assert(speedMultiplier(slug, PlanBusiness, cutoff - 1, TierFast) == 1);
+    assert(speedMultiplier(slug, PlanBusiness, cutoff, TierFast) == 2);
+    assert(speedMultiplier("gpt-6.1-terra", PlanBusiness, cutoff, TierFast) == 2.5);
+    assert(speedMultiplier(slug, PlanPro, cutoff - 1, TierFast) == 2);
+    assert(speedMultiplier(slug, PlanMissing, cutoff, TierFast) == 0);
+    assert(speedMultiplier(slug, PlanPro, cutoff, TierUltra) == 0);
+    assert(speedMultiplier("gpt-6.2-sol", PlanPlus, cutoff, TierUltra) == 0);
+    assert(speedMultiplier("gpt-6.2-sol", PlanEnterprise, cutoff, TierUltra) == 6);
+    assert(speedMultiplier("gpt-6-astra", PlanEdu, cutoff, TierUltra) == 8);
+    assert(speedIdentifier("bad") == 0 && !speedTurnKey(12, 0) && !speedTurnKey(0, 12));
+
+    NSMutableData *data = fixture(2);
+    Hour *h = data.mutableBytes;
+    for (int i = 0; i < 16; i++) {
+        h[i].speed.plan = PlanPro;
+        if (i >= 12)
+            h[i].speed.fast = (SpeedTokens){1000, 800, 10};
+    }
+    ScoreHistory * (^report)(void) = ^{
+        return scoreHistory(@{@"" : data, @"gpt-6.3-astra" : data}, Codex, NO, @"", (today + 24) * 3600,
+                            NO);
+    };
+    ScorePeriod *d = report().days[0];
+    assert(d.score == 0 && d.matches.firstObject.speedAdjustment == 2);
+    assert([speedSummary(d) isEqual:@"Fast 100.0%"]);
+    h[12].speed = (SpeedMix){.plan = PlanPro, .unknown = 1000};
+    d = report().days[0];
+    assert(d.speedSkipped == 1 && d.score == 0 && d.actual == 6 && d.measured.points == 8);
+    assert(d.hours == 3 && d.coverage == 75 && d.tokensPerPercent == 500);
+    h[0].speed.unknown = 1; // Even one unknown token in the reference excludes that hour.
+    d = report().days[0];
+    assert(d.status == ShortReference && isnan(d.matches.firstObject.speedAdjustment));
+}
 int main(void) {
     @autoreleasepool {
         bands();
@@ -281,6 +318,7 @@ int main(void) {
         standardize();
         hourlyScoring();
         lateResets();
+        speedRules();
         puts("Five levels, model matching, coverage and stress checks verified");
     }
 }

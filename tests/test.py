@@ -245,7 +245,7 @@ class ScanTest(unittest.TestCase):
         from datetime import datetime, timedelta, timezone
         import sys
         first = datetime(2026, 1, 1, 0, tzinfo=timezone.utc)
-        self.append({"type": "turn_context", "payload": {"model": "alpha"}})
+        self.append({"type": "turn_context", "payload": {"model": "alpha", "service_tier": "default"}})
         cumulative = percent = 0
         for day in range(4):
             for hour in range(4):
@@ -309,7 +309,7 @@ class ScanTest(unittest.TestCase):
 
     def test_index_late_mid_hour_reset(self):
         # The 09:30 KST deadline becomes a confirmed reset at 10:05.
-        self.append({"type": "turn_context", "payload": {"model": "alpha"}},
+        self.append({"type": "turn_context", "payload": {"model": "alpha", "service_tier": "default"}},
                     sample("00:01", 5, 100, reset=1767227400),
                     sample("00:15", 6, 200, reset=1767227400))
         self.assertEqual(self.rows("--index-evidence")[0]["matched_tokens"], "100")
@@ -961,10 +961,16 @@ print({!r}, flush=True)
         original=self.scan()
         cache,=(self.root/'cache'/'Codex').glob('*.bin')
         data=cache.read_bytes()
-        # v1.7.0 stored a 136-byte cursor with the event stream immediately after it.
-        cache.write_bytes(data[:136]+data[152:])
-        self.assertEqual(original,self.scan())
-        self.assertIn('0 log bytes read',self.stats)
+        # The old stream lacks speed metadata. Rebuild once, then use the cache.
+        self.assertEqual(len(data), 184 + 176)
+        old_event = data[184:184+164] + bytes(4)
+        v19 = (0x5442544c4f470001).to_bytes(8, "little") + data[176:184]
+        for header in (data[:136], data[:136]+v19):
+            cache.write_bytes(header+old_event)
+            self.assertEqual(original, self.scan())
+            self.assertIn(f"{self.log.stat().st_size} log bytes read", self.stats)
+            self.assertEqual(original, self.scan())
+            self.assertIn(", 0 log bytes read", self.stats)
         self.append(sample('01:01',2,200))
         self.assertEqual(self.scan()[0]['total'],'200')
         self.log.write_text(json.dumps(sample('02:01',8,400,tokens=400))+'\n'+' '*2000+'\n')

@@ -2,11 +2,18 @@
 #import "Providers.h"
 #include <fts.h>
 
-// Header layout also belongs to the v3 live cache. Keep cached cursors compatible.
+// The token history index only needs the original prefix. Live scans keep
+// numeric turn state across appends without storing the native identifiers.
+typedef struct {
+    uint64_t thread, active, context;
+    uint8_t tier, reserved[7];
+} CodexTurn;
 typedef struct {
     Count inode, offset, mtime, size, previous, t3, birth;
     char model[80];
+    CodexTurn turn;
 } LogCursor;
+enum { HistoryCursorBytes = offsetof(LogCursor, turn) };
 enum { ClaudeLineSize = 1024 * 1024, CodexLineSize = 32768, ReadPadding = 4 };
 typedef struct {
     char chunk[131072 + ReadPadding], line[ClaudeLineSize + ReadPadding];

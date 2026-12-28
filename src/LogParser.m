@@ -1,4 +1,5 @@
 #import "../vendor/yyjson/yyjson.h"
+#import "CodexSpeed.h"
 #import "LogReader.h"
 
 _Static_assert(ReadPadding >= YYJSON_PADDING_SIZE, "The in-situ reader needs a padded line buffer");
@@ -117,6 +118,21 @@ static void quota(yyjson_val *w, Event *e) {
         e->reset = number(w, "resets_at");
     }
 }
+static const char *plainString(yyjson_val *v) {
+    const char *s = yyjson_get_str(v);
+    return s && strlen(s) == yyjson_get_len(v) ? s : NULL;
+}
+static CodexTier tierValue(yyjson_val *value) {
+    if (!value || yyjson_is_null(value))
+        return TierMissing;
+    const char *s = plainString(value);
+    return s && *s ? speedTier(s) : TierUnresolved;
+}
+static CodexTier tierField(yyjson_val *object) {
+    CodexTier snake = tierValue(field(object, "service_tier"));
+    CodexTier camel = tierValue(field(object, "serviceTier"));
+    return snake && camel && snake != camel ? TierUnresolved : (snake ?: camel);
+}
 static void codexEvent(yyjson_val *payload, LogCursor *h, Event *e) {
     yyjson_val *model = field(payload, "model"), *info = field(payload, "info"),
                *u = field(info, "last_token_usage");
@@ -139,10 +155,38 @@ static void codexEvent(yyjson_val *payload, LogCursor *h, Event *e) {
     if (!idValue || yyjson_is_null(idValue) || yyjson_equals_str(idValue, "codex")) {
         quota(field(limits, "primary"), e);
         quota(field(limits, "secondary"), e);
+        e->plan = speedPlan(plainString(field(limits, "plan_type")));
+    }
+    if (e->total > 0) {
+        // An explicit response wins over the requested tier. Never infer a
+        // past turn's speed from the current setting or the feature flag.
+        e->tier = tierField(field(payload, "response"));
+        CodexTier served = tierValue(field(payload, "served_service_tier"));
+        if (served)
+            e->tier = e->tier && served != e->tier ? TierUnresolved : served;
+        e->served = !!e->tier;
+        if (!e->tier)
+            e->tier = tierField(payload);
+        if (!e->tier)
+            e->tier = tierField(info);
+        if (!e->tier) {
+            uint64_t turn = speedIdentifier(plainString(field(payload, "turn_id")));
+            BOOL sameTurn = !field(payload, "turn_id") || (turn && turn == h->turn.context);
+            if (sameTurn && !strcmp(e->model, h->model)) {
+                e->tier = h->turn.tier;
+                if (!e->tier)
+                    e->turnKey = speedTurnKey(h->turn.thread, h->turn.context);
+            } else if (turn && !h->turn.context && !h->turn.tier && yyjson_is_str(model) &&
+                       (!h->turn.active || turn == h->turn.active)) {
+                // Some token events carry the full identity without a
+                // turn_context record. Still require the same lookup key.
+                e->turnKey = speedTurnKey(h->turn.thread, turn);
+            }
+        }
     }
 }
 void parseLogLine(LogCursor *h, NSMutableData *out, char *line, size_t len, BOOL claude, BOOL limits) {
-    if (!len)
+    if (!len || (claude && len == ClaudeLineSize - 1))
         return;
     memset(line + len, 0, ReadPadding);
     if (limits) {
@@ -152,8 +196,9 @@ void parseLogLine(LogCursor *h, NSMutableData *out, char *line, size_t len, BOOL
             }
         return;
     }
-    if (!claude && !h->offset && strstr(line, "\"session_meta\"")) {
+    if (!claude && len == CodexLineSize - 1 && strstr(line, "\"session_meta\"")) {
         // Session metadata may exceed the line cap. Only inspect the prefix.
+        h->turn = (CodexTurn){0};
         char *q = strstr(line, "\"originator\"");
         if (q && (q = strchr(q, ':'))) {
             q++;
@@ -162,21 +207,46 @@ void parseLogLine(LogCursor *h, NSMutableData *out, char *line, size_t len, BOOL
         }
         return;
     }
-    if (len == (claude ? ClaudeLineSize : CodexLineSize) - 1 ||
-        (claude ? !strstr(line, "\"usage\"")
-                : !strstr(line, "\"turn_context\"") && !strstr(line, "\"token_count\"")))
+    // Ignore conversation records before decoding. A damaged turn boundary
+    // must never let the last turn's speed leak into a later request.
+    BOOL context = !claude && strstr(line, "\"turn_context\"");
+    BOOL metadata = !claude && !context && strstr(line, "\"session_meta\"");
+    BOOL event = !claude && !context && !metadata && strstr(line, "\"event_msg\"");
+    BOOL boundary = event && (strstr(line, "\"task_started\"") || strstr(line, "\"task_complete\"") ||
+                              strstr(line, "\"turn_aborted\""));
+    if (claude ? !strstr(line, "\"usage\"")
+               : !context && !metadata && !boundary && !(event && strstr(line, "\"token_count\"")))
         return;
     // Decode in the reusable line buffer. No strings from the document escape.
-    yyjson_doc *doc = yyjson_read_opts(line, len, YYJSON_READ_INSITU, NULL, NULL);
-    if (!doc)
+    yyjson_doc *doc = len == (claude ? ClaudeLineSize : CodexLineSize) - 1
+                          ? NULL
+                          : yyjson_read_opts(line, len, YYJSON_READ_INSITU, NULL, NULL);
+    if (!doc) {
+        if (context || metadata || boundary)
+            h->turn = (CodexTurn){.thread = metadata ? 0 : h->turn.thread};
         return;
+    }
     yyjson_val *root = yyjson_doc_get_root(doc), *type = field(root, "type"),
                *payload = field(root, "payload");
-    if (!claude && yyjson_equals_str(type, "turn_context"))
+    if (!claude && yyjson_equals_str(type, "session_meta")) {
+        h->turn = (CodexTurn){.thread = speedIdentifier(plainString(field(payload, "id")))};
+        h->t3 = yyjson_equals_str(field(payload, "originator"), "T3 Code");
+    } else if (!claude && yyjson_equals_str(type, "event_msg") &&
+               (yyjson_equals_str(field(payload, "type"), "task_started") ||
+                yyjson_equals_str(field(payload, "type"), "task_complete") ||
+                yyjson_equals_str(field(payload, "type"), "turn_aborted"))) {
+        h->turn = (CodexTurn){.thread = h->turn.thread};
+        if (yyjson_equals_str(field(payload, "type"), "task_started"))
+            h->turn.active = speedIdentifier(plainString(field(payload, "turn_id")));
+    } else if (!claude && yyjson_equals_str(type, "turn_context")) {
         copyModel(h->model, field(payload, "model"));
-    else if (claude ? yyjson_equals_str(type, "assistant")
-                    : yyjson_equals_str(type, "event_msg") &&
-                          yyjson_equals_str(field(payload, "type"), "token_count")) {
+        uint64_t turn = speedIdentifier(plainString(field(payload, "turn_id")));
+        BOOL matches = !h->turn.active || h->turn.active == turn;
+        h->turn.context = matches ? turn : 0;
+        h->turn.tier = matches ? tierField(payload) : TierUnresolved;
+    } else if (claude ? yyjson_equals_str(type, "assistant")
+                      : yyjson_equals_str(type, "event_msg") &&
+                            yyjson_equals_str(field(payload, "type"), "token_count")) {
         yyjson_val *ts = field(root, "timestamp");
         Event e = {.ms = utc(yyjson_get_str(ts), yyjson_get_len(ts)), .percent = -1, .shortPercent = -1};
         if (e.ms) {

@@ -159,7 +159,7 @@ static NSString *sample(Hour r) {
     for (int i = (int)range.location; i < (int)NSMaxRange(range); i++) {
         int j = count - i - 1;
         Hour r = rows[j];
-        NSString *delta = valid(r) ? fmt(@"%.2fpp", r.last - r.first) : @"-";
+        NSString *delta = valid(r) ? fmt(@"%.2fpp", quotaChange(r)) : @"-";
         NSString *parts =
             wide ? fmt(@"  %@ %8s", bar(r.total, peak, extra ? 12 : 10), number(matched(r)).UTF8String)
                  : @"";
@@ -342,17 +342,22 @@ static NSString *sample(Hour r) {
     }
     ScorePeriod *d = items[_selected];
     BOOL partial = d.measured.tokens < d.raw;
+    NSString *mix = speedSummary(d);
+    NSString *basis = !d.fast && !d.ultra ? @"Speed" : d.speedRequested ? @"Requested" : @"Reported";
+    NSString *note = mix.length ? fmt(@"  |  %@  %@", basis, mix) : @"";
+    NSString *summary = _scores.failed                  ? @"Incomplete source data."
+                        : !d.measured.hours             ? @"No paired quota readings."
+                        : !isfinite(d.tokensPerPercent) ? @"No measured quota change."
+                        : partial ? fmt(@"%.0f tokens/1%%  |  Estimate", d.tokensPerPercent)
+                                  : fmt(@"%.0f tokens/1%%  |  Average", d.tokensPerPercent);
     [self add:Hint
          text:wide ? fmt(@"%lld tokens   |   %lld covered   |   %d/%d hours measured", d.raw,
                          d.measured.tokens, d.measured.hours, d.active)
                    : fmt(@"%@ tokens   %.1f%% covered", number(d.raw),
                          d.raw ? 100. * d.measured.tokens / d.raw : 0)];
-    [self add:partial ? Warning : Hint
-         text:_scores.failed                  ? @"Incomplete source data."
-              : !d.measured.hours             ? @"No paired quota readings."
-              : !isfinite(d.tokensPerPercent) ? @"No measured quota change."
-              : partial                       ? fmt(@"%.0f tokens/1%%  |  Estimate", d.tokensPerPercent)
-                                              : fmt(@"%.0f tokens/1%%  |  Average", d.tokensPerPercent)];
+    if (note.length && summary.length + note.length <= (NSUInteger)_width)
+        summary = [summary stringByAppendingString:note];
+    [self add:partial ? Warning : Hint text:summary];
 }
 - (void)comparison {
     NSArray<ScorePeriod *> *items = _hourlyIndex ? [_scores hoursForDay:_offset] : _scores.days;
@@ -386,15 +391,21 @@ static NSString *sample(Hour r) {
     ScorePeriod *d = items[_selected];
     NSString *sampleSize = _hourlyIndex ? fmt(@"%d prior hours", d.referenceHours)
                                         : fmt(@"%d matched hour%s", d.hours, d.hours == 1 ? "" : "s");
+    BOOL adjusted = d.acceleratedTarget || d.acceleratedReference;
+    NSString *speed =
+        d.requestedTarget || d.requestedReference ? @"Speed adj. (request)" : @"Speed adjusted";
+    if (d.speedSkipped)
+        speed = fmt(@"%d h excluded (speed/plan)", d.speedSkipped);
     if (_width < 60) {
         [self add:Hint
              text:d.status == ScoreReady ? fmt(@"%.2f pp used  |  %.2f pp expected", d.actual, d.expected)
                                          : scoreReason(d.status)];
-        [self add:Hint text:fmt(@"%@  |  %.1f%% coverage", sampleSize, d.coverage)];
+        [self add:Hint
+             text:fmt(@"%@  |  %.1f%%", d.speedSkipped || adjusted ? speed : sampleSize, d.coverage)];
         return;
     }
-    [self add:Hint
-         text:fmt(@"%@  |  %d reference days  |  %.1f%% coverage", sampleSize, d.referenceDays, d.coverage)];
+    NSString *reference = d.speedSkipped || adjusted ? speed : fmt(@"%d reference days", d.referenceDays);
+    [self add:Hint text:fmt(@"%@  |  %@  |  %.1f%% coverage", sampleSize, reference, d.coverage)];
     if (d.status == ScoreReady)
         [self add:Hint text:fmt(@"Rounding range %.1f-%.1f  |  %@", d.low, d.high, roundingStatus(d))];
     else if (d.tokens)

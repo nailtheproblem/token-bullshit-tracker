@@ -26,6 +26,16 @@ NSData *boundaries(NSData *rows) {
     }
     return result;
 }
+NSIndexSet *splitResetHours(NSData *markers) {
+    const Boundary *points = markers.bytes;
+    NSMutableIndexSet *split = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < markers.length / sizeof(Boundary); i++) {
+        Count at = points[i].at;
+        if (at > 0 && at % 3600)
+            [split addIndex:at / 3600];
+    }
+    return split;
+}
 // Compare full clock hours only. Skip the hour containing a mid-hour reset.
 // Do not cross a second recorded boundary or use a still-open hour.
 Comparison compareReset(NSData *data, Boundary b, int hours, Count now) {
@@ -76,11 +86,11 @@ NSString *resetCSV(NSData *data, Count now) {
                                 a[i].estimated ? @"observed" : @"scheduled", side ? @"after" : @"before",
                                 c.hours, side ? c.allAfter : c.allBefore, p.hours, p.tokens];
                 if (p.tokens)
-                    [s appendFormat:@"%g,%.6f,", p.points, p.points * 1e6 / p.tokens];
+                    [s appendFormat:@"%.17g,%.6f,", p.points, p.points * 1e6 / p.tokens];
                 else
                     [s appendString:@",,"];
-                if (p.points > 0)
-                    [s appendFormat:@"%lld", llround(pooledRate(p))];
+                if (isfinite(pooledRate(p)))
+                    [s appendFormat:@"%.0f", round(pooledRate(p))];
                 [s appendFormat:@",%@,%@,%@,%@", originCode(a[i].origin), a[i].noManual ? @"yes" : @"",
                                 a[i].postTime ? stamp(a[i].postTime, @"yyyy-MM-dd HH:mm:ss") : @"",
                                 a[i].postID

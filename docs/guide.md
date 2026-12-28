@@ -38,7 +38,7 @@ On first use, Tracker looks for the following caches under `~/Library/Caches/`, 
 
 The app and CLI move the first available legacy cache to the new location, preserving reset labels, quota snapshots and trend indexes. If the move fails, they continue using the old cache when possible. Existing histories stay separate. Check your reset labels before removing any old app or standalone CLI.
 
-An explicit cache path skips migration. Settings use the `TBT_` prefix, with `TBD_` and then `TUSD_` as fallbacks for existing configurations, including network opt-outs. Use `TBT_CACHE` to select a specific v3 directory.
+On first use, version 1.10.0 rebuilds older per-file log caches to include speed metadata. History databases, annotations and reset snapshots retain their formats. An explicit cache path skips migration. Settings use the `TBT_` prefix, with `TBD_` and then `TUSD_` as fallbacks for existing configurations, including network opt-outs. Use `TBT_CACHE` to select a specific v3 directory.
 
 ### Verify the download
 
@@ -122,6 +122,10 @@ Select **BS score** to compare the same day or hour with similar work from up to
 Choose **Hourly** to inspect the selected day. Each column is one clock hour in Korea Standard Time, from 00 to 23. Select a bar or dash to update the dial, the comparison, the sensitivity checks and the model reference. A blank column has no completed local activity. A dash marks an active hour that did not qualify. A short green bar at zero is a measured result. Violet markers show resets, including those during gaps. The arrows still change the day. **Latest** follows the newest completed active hour. **Daily** returns to the same date.
 
 ![Hourly index with the 12:00 to 13:00 KST interval selected](index-hourly.png)
+
+For Codex, **Fast** and **Ultrafast** percentages refer to tokens covered by paired readings. **Unknown** includes unsupported rates. **Requested speeds** means at least some speeds came from a request setting. A provider can serve a different tier. These labels leave token totals and measured quota unchanged.
+
+**Speed adj.** in a model row compares the effective speed of the selected work with its reference. A factor of 2× doubles the expected usage for that model. A factor of 0.5× halves it. Matching Fast work on both sides gives 1×. **Expected pp / 1M** includes this adjustment. A missing speed or a plan change within a matched interval removes that hour from scoring on both sides. If history has insufficient coverage the app still reports the direct rate where possible.
 
 The **Quota drain** panel compares the provider’s reported change in percentage points (pp) with a model-adjusted estimate for the matched work. The signed percentage in that panel measures the change relative to the expected amount. The dial measures the excess as a share of the observed amount. For example, 10 pp expected and 15 pp observed gives +50% drain and an index of 33.3.
 
@@ -250,7 +254,7 @@ For a source installation, use `~/.local/bin/tbt` if the install directory is ou
 | Command | Purpose |
 | --- | --- |
 | `tbt --help` | List CLI options |
-| `tbt --version` | Show the installed version and build number. Version 1.9.0 adds tokens per 1% and individual intervals to the index. |
+| `tbt --version` | Show the installed version and build number. Version 1.10.0 adds speed-aware Codex comparisons. |
 | `tbt --tui` | Open the offline interactive dashboard (minimum 40 columns by 10 rows) |
 | `tbt tui --claude --5h` | Start with the Claude five-hour window |
 | `tbt --watch` | Follow Codex activity in the terminal |
@@ -320,7 +324,7 @@ The ratio is an observation. Rounding, delayed updates, different models, cached
 
 ## Local data
 
-The scanner reads newline-terminated JSONL records in `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions`. The default root is `~/.codex`. It uses `last_token_usage` and ignores repeated cumulative counters within a file. The weekly window is identified by its 10,080-minute duration in either rate-limit slot. T3 Code attribution requires a session header with originator `T3 Code`.
+The scanner reads newline-terminated JSONL records in `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions`. The default root is `~/.codex`. It uses `last_token_usage` and skips unchanged cumulative token counters within a file. Copies with the same millisecond timestamp, model and nonzero cumulative count share one token increment. Each copy can contribute [quota evidence](measurement.md#observation-rules) for either window. The weekly and five-hour windows are identified by their durations of 10,080 and 300 minutes in either rate-limit slot. T3 Code attribution requires a session header with originator `T3 Code`.
 
 Claude Code uses `$CLAUDE_CONFIG_DIR/projects`, defaulting to `~/.claude/projects`. The scanner deduplicates assistant records by message and request ID and recognizes the `t3-code` entrypoint. Live data is independent of the T3 snapshot.
 
@@ -331,6 +335,10 @@ Gemini runs `agy usage --json` on selection and samples roughly every five minut
 Hourly Antigravity tokens come from T3 Code's optional `usage-antigravity-cache-v1.json` file in `~/.t3/userdata` (override with `TBT_GEMINI_CACHE`). Matching generation IDs are deduplicated. This local snapshot can lag the CLI quota and may include other Antigravity installations. Gemini CLI sessions use `~/.gemini/tmp/*/chats/session-*.json` or JSONL (override the Gemini home with `TBT_GEMINI_HOME`). Files above 16 MiB are skipped. Opening the Gemini CLI view jumps to its most recent local activity.
 
 The optional T3 view reads the latest summary in `~/.t3/userdata/usage-summary-cache-v1.json` or the file named by `TBT_T3_SUMMARY`. Cache format changes can affect compatibility. The app ignores source paths and pricing data.
+
+**Codex speed sources.** A response tier takes precedence over a token event’s requested tier and its matching turn context. If absent, the app can look up that native thread and turn in the T3 run projections at `~/.t3/userdata/statev2.sqlite` or in feedback tags in `$CODEX_HOME/logs_2.sqlite`. T3 also requires a matching model and strong references. The lookup uses read-only SQLite connections and is local to the app, TUI and index exports. It makes no provider requests. A busy or unavailable source can reduce coverage. Diagnostic tags can rotate out of local history, so save the paired CSV exports for a reproducible snapshot.
+
+Set `TBT_SPEED_METADATA=off` to disable both SQLite lookups or `TBT_T3_DB=off` to disable just T3. A custom `CODEX_HOME` skips the default T3 database. Set `TBT_T3_DB` to an absolute path to pair it explicitly. The live cache keeps small numeric fingerprints of thread and turn identifiers and tier and plan codes from the session logs. Hints from the databases remain in memory and refresh at the next hour or on a manual refresh (⌘R in the app or `r` in the terminal). Current preferences and feature flags are never used to assign historical speeds.
 
 The first live scan reads Codex or Claude logs in bounded chunks with up to four workers. Later scans resume at complete lines. While the process stays open, it adds new events to hourly totals. Late samples, file removal or an unexpected change to the saved prefix trigger a replay from per-file caches. The reader samples the first and last 256 bytes of that prefix when a log grows. Edits in the middle can escape detection. After manually rewriting logs, quit Tracker and clear the affected provider’s binary log cache before restarting. Keep personal annotations and quota files. Oversized lines are skipped at about 32 KiB for Codex and 1 MiB for Claude Code.
 

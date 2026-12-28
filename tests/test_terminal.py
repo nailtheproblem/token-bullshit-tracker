@@ -6,6 +6,7 @@ from pathlib import Path
 import pty
 import select
 import signal
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -164,6 +165,43 @@ class DashboardTest(unittest.TestCase):
         self.key(b"b", b"Unrated")
         self.key(b"b", b"Tokens/1%")
         self.key(b"ms", b"Select All models")
+        self.quit()
+
+    def test_speed_source_and_unknown_hour(self):
+        logs = [sample("01:00", 10, 100), sample("01:12", 12, 200)]
+        for log in logs:
+            log["payload"]["rate_limits"]["plan_type"] = "pro"
+        self.append({"type": "turn_context", "payload": {"model": "gpt-6.3-astra",
+                                                          "service_tier": "priority"}}, *logs,
+                    {"type": "turn_context", "payload": {"model": "gpt-6.3-astra"}},
+                    sample("02:00", 12, 300), sample("02:03", 13, 400))
+        self.read_until(b"1/2", self.start("--tui"))
+        self.key(b"3", b"Fast 50.0% / Unknown 50.0%")
+        self.key(b"d", b"Unknown 100.0%")
+        self.key(b"b", b"Unknown speed or mixed plans")
+        self.key(b"b", b"Unknown 100.0%")
+        self.key(b"j", b"Requested  Fast 100.0%")
+        self.resize(40, 10)
+        self.read_until(b"Tokens/1%")
+        self.quit()
+
+    def test_refresh_resolves_late_speed_without_new_tokens(self):
+        thread = "aaaaaaaa-0000-1111-2222-333333333333"
+        turn = "bbbbbbbb-0000-1111-2222-333333333333"
+        rows = [sample("01:00", 10, 100), sample("01:12", 12, 200)]
+        for row in rows:
+            row["payload"]["rate_limits"]["plan_type"] = "pro"
+        self.append({"type": "session_meta", "payload": {"id": thread}},
+                    {"type": "turn_context", "payload": {"model": "gpt-6.3-astra", "turn_id": turn}},
+                    *rows)
+        self.read_until(b"1/1", self.start("--tui"))
+        self.key(b"3", b"Unknown 100.0%")
+        with sqlite3.connect(self.root / "logs_2.sqlite") as conn:
+            conn.execute("create table logs (thread_id, target, feedback_log_body)")
+            body = f"turn_id={turn} tags_json=" + json.dumps({"service_tier": "priority"})
+            conn.execute("insert into logs values (?,?,?)", (thread, "feedback_tags", body))
+        conn.close()
+        self.key(b"r", b"Requested  Fast 100.0%")
         self.quit()
 
     def test_interval_gap_and_jump_markers(self):

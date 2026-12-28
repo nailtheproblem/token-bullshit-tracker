@@ -18,6 +18,16 @@ typedef NS_ENUM(int, ResetOrigin) {
     OriginNoManual,
     OriginAnnouncement
 };
+// Speed metadata describes only the matched (opening, closing] interval.
+// Keep raw counts separate from the comparison's speed adjustment.
+typedef struct {
+    Count total, cached, output;
+} SpeedTokens;
+typedef struct {
+    SpeedTokens fast, ultra;
+    Count unknown, requested;
+    int plan, hasPlan;
+} SpeedMix;
 // Hour snapshots are compared as bytes. Keep padding explicit and zero-initialised.
 typedef struct {
     Count boundary, priorDeadline, nextDeadline, priorSeen, postTime, postID;
@@ -28,8 +38,9 @@ typedef struct {
     ResetOrigin origin;
     Count hour, total, cached, input, output, t3, seen, reset;
     Count startMS, endMS, prefix, unpaired, unpairedCached, unpairedOutput;
-    double first, last;
+    double first, last, priorPeak;
     int flags, reserved;
+    SpeedMix speed;
 } Hour;
 enum {
     Partial = 1,
@@ -68,6 +79,10 @@ BOOL hasWholeSteps(NSData *steps);
 NSRange stepRange(NSData *steps, Count startHour, Count endHour);
 Reports *scan(Provider source, BOOL five, ScanStats *stats, NSData **steps);
 Reports *scanLocal(Provider source, BOOL five, ScanStats *stats, NSData **steps);
+// Refresh optional per-turn metadata on the next Codex index scan.
+void refreshCodexSpeeds(void);
+// CLI reports other than the index never need an external speed lookup.
+Reports *scanUsage(Provider source, BOOL five, ScanStats *stats, NSData **steps);
 NSString *claudeHome(void);
 typedef struct {
     Count tokens;
@@ -77,6 +92,11 @@ typedef struct {
 } Pool;
 Pool poolHours(NSData *data, Count start, Count end);
 Count matched(Hour r);
+// Preserve observed endpoints, but charge only points not counted earlier
+// in this account window, including when viewing one model or calendar day.
+static inline double quotaChange(Hour h) {
+    return MAX(0., h.last - MAX(h.first, h.priorPeak));
+}
 typedef struct {
     double low, high;
 } Range;
@@ -106,6 +126,7 @@ typedef struct {
     int hours;
 } Comparison;
 NSData *boundaries(NSData *rows);
+NSIndexSet *splitResetHours(NSData *markers);
 Comparison compareReset(NSData *data, Boundary b, int hours, Count now);
 NSString *resetCSV(NSData *data, Count now);
 BOOL valid(Hour r);
